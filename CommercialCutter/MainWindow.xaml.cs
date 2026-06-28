@@ -432,11 +432,18 @@ public partial class MainWindow : Window
                 var scores = await Task.Run(() => Analyzer.ScoreThumbnails(_thumbsDir, config.ReferenceImagePath, interval), ct);
 
                 List<(double Start, double End)>? black = null, silence = null;
+                List<double>? sceneChanges = null;
                 if (refineTransitions || trimEdgePromos)
                 {
                     Log("Scanning for black/silent transitions (full decode pass)...");
                     (black, silence) = await Ffmpeg.DetectBlackAndSilenceAsync(_videoPath, _durationSeconds, progress, ct);
                     Log($"Found {black.Count} black dip(s), {silence.Count} silent dip(s).");
+                }
+                if (refineTransitions)
+                {
+                    Log("Scanning for scene cuts (second full decode pass)...");
+                    sceneChanges = await Ffmpeg.DetectSceneChangesAsync(_videoPath, _durationSeconds, progress: progress, ct: ct);
+                    Log($"Found {sceneChanges.Count} scene cut(s).");
                 }
 
                 List<Segment> segments;
@@ -447,7 +454,7 @@ public partial class MainWindow : Window
                     Log($"Trying both local-adaptive and absolute-threshold strategies for ~{expectedMinutes:F0} min of program, will keep whichever fits this recording better...");
                     var (found, threshold, isAdaptiveResult) = Analyzer.SelectBestThresholdStrategy(
                         scores, interval, expectedMinutes * 60.0, Analyzer.LocalWindowSeconds, adUnitSeconds, minBreakSeconds, black, silence, maxNudgeSeconds,
-                        favorKeepingProgram: favorKeepingProgram);
+                        favorKeepingProgram: favorKeepingProgram, sceneChangeTimes: sceneChanges);
                     segments = found;
                     if (isAdaptiveResult)
                     {
@@ -502,6 +509,22 @@ public partial class MainWindow : Window
                     var addedCount = segments.Count(s => s.IsCommercial) - beforeBridgeCount;
                     if (addedCount > 0)
                         Log($"Found {addedCount} additional break(s) via black-bridge detection (bug stayed visible through them).");
+
+                    // A break missing a bracket on one side entirely (not just one the bug
+                    // obscures) has nothing for FindBlackBridgedBreaks to pair — this bridges the
+                    // remaining lone dip to the nearest strong scene cut instead, still validated
+                    // by the same absence-fraction check. See FindSceneChangeBridgedBreaks.
+                    if (sceneChanges is not null)
+                    {
+                        var sceneBridged = favorKeepingProgram
+                            ? Analyzer.FindSceneChangeBridgedBreaks(black, sceneChanges, scores, bridgeBaseline, minAbsentFraction: Analyzer.FavorProgramAbsentFraction)
+                            : Analyzer.FindSceneChangeBridgedBreaks(black, sceneChanges, scores, bridgeBaseline);
+                        var beforeSceneBridgeCount = segments.Count(s => s.IsCommercial);
+                        segments = Analyzer.MergeBlackBridgedBreaks(segments, sceneBridged);
+                        var addedSceneCount = segments.Count(s => s.IsCommercial) - beforeSceneBridgeCount;
+                        if (addedSceneCount > 0)
+                            Log($"Found {addedSceneCount} additional break(s) via scene-cut bridging (no black bracket on one side).");
+                    }
 
                     // A real break missing a black/silence bracket on either side gets no benefit
                     // from black-bridging at all — this catches those independently, from sustained
@@ -932,10 +955,16 @@ public partial class MainWindow : Window
                         await Cataloger.CatalogAsync(row.FullPath, config.Crop, thumbsDir, interval, duration, progress, ct);
 
                         List<(double Start, double End)>? black = null, silence = null;
+                        List<double>? sceneChanges = null;
                         if (refineTransitions || trimEdgePromos)
                         {
                             row.Status = "Scanning transitions";
                             (black, silence) = await Ffmpeg.DetectBlackAndSilenceAsync(row.FullPath, duration, progress, ct);
+                        }
+                        if (refineTransitions)
+                        {
+                            row.Status = "Scanning scene cuts";
+                            sceneChanges = await Ffmpeg.DetectSceneChangesAsync(row.FullPath, duration, progress: progress, ct: ct);
                         }
 
                         row.Status = "Analyzing";
@@ -947,7 +976,7 @@ public partial class MainWindow : Window
                         {
                             var (found, threshold, isAdaptiveResult) = Analyzer.SelectBestThresholdStrategy(
                                 scores, interval, expectedMinutes * 60.0, Analyzer.LocalWindowSeconds, adUnitSeconds, minBreakSeconds, black, silence, maxNudgeSeconds,
-                                favorKeepingProgram: favorKeepingProgram);
+                                favorKeepingProgram: favorKeepingProgram, sceneChangeTimes: sceneChanges);
                             segments = found;
                             batchCutoff = isAdaptiveResult
                                 ? batchBaseline.Select(b => b - threshold).ToArray()
@@ -977,6 +1006,14 @@ public partial class MainWindow : Window
                         ? Analyzer.FindBlackBridgedBreaks(black, scores, bridgeBaseline, minAbsentFraction: Analyzer.FavorProgramAbsentFraction)
                         : Analyzer.FindBlackBridgedBreaks(black, scores, bridgeBaseline);
                             segments = Analyzer.MergeBlackBridgedBreaks(segments, bridged);
+
+                            if (sceneChanges is not null)
+                            {
+                                var sceneBridged = favorKeepingProgram
+                                    ? Analyzer.FindSceneChangeBridgedBreaks(black, sceneChanges, scores, bridgeBaseline, minAbsentFraction: Analyzer.FavorProgramAbsentFraction)
+                                    : Analyzer.FindSceneChangeBridgedBreaks(black, sceneChanges, scores, bridgeBaseline);
+                                segments = Analyzer.MergeBlackBridgedBreaks(segments, sceneBridged);
+                            }
 
                             var sustainedAbsence = favorKeepingProgram
                                 ? Analyzer.FindSustainedAbsenceBreaks(scores, batchCutoff, interval, black, silence, minAbsentFraction: Analyzer.FavorProgramSustainedAbsenceFraction)

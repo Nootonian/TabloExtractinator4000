@@ -765,6 +765,74 @@ public static class Analyzer
         return candidates;
     }
 
+    // Bridges a single black/silent event to the nearest qualifying scene cut, for the case
+    // FindBlackBridgedBreaks can't help with at all: a real break missing a bracket on *both*
+    // sides has nothing to pair, but a break missing it on just one side still has the other —
+    // an isolated black/silent dip with no partner nearby. A real ad pod's far edge usually still
+    // shows up as *something* visually even when there's no black/silent transition there (some
+    // networks don't bracket every edge the same way) — the program resumes on a different shot,
+    // composition changes, etc. The scene cut alone proves nothing on its own (ordinary dramatic
+    // content cuts constantly) — it only matters paired with the same absence-fraction validation
+    // used everywhere else, checked across the whole candidate span between the known dip and the
+    // candidate cut.
+    public static List<(double Start, double End)> FindSceneChangeBridgedBreaks(
+        List<(double Start, double End)> blackIntervals, List<double> sceneChangeTimes,
+        List<SampleScore>? scores = null, double[]? baseline = null,
+        double minBreakSeconds = 59.0, double maxBreakSeconds = 300.0, double isolationToleranceSeconds = 20.0,
+        double minAbsentFraction = 0.40, double softDropMargin = 0.05)
+    {
+        var results = new List<(double Start, double End)>();
+        if (scores is null || baseline is null || sceneChangeTimes.Count == 0) return results;
+
+        var sorted = MergeCloseIntervals(blackIntervals, ChainGapToleranceSeconds);
+        var rawCandidates = new List<(double Start, double End, double AbsentFraction)>();
+
+        for (int i = 0; i < sorted.Count; i++)
+        {
+            // Only a dip with no partner on the relevant side counts as "missing a bracket" —
+            // one that already has a neighbor close by is exactly what FindBlackBridgedBreaks
+            // exists to pair on its own, so reaching for a scene cut here would just add a
+            // weaker, redundant candidate alongside a stronger one already covering it.
+            var isolatedBefore = i == 0 || sorted[i].Start - sorted[i - 1].End > isolationToleranceSeconds;
+            var isolatedAfter = i == sorted.Count - 1 || sorted[i + 1].Start - sorted[i].End > isolationToleranceSeconds;
+
+            foreach (var sceneTime in sceneChangeTimes)
+            {
+                if (isolatedAfter)
+                {
+                    var forwardSpan = sceneTime - sorted[i].End;
+                    if (forwardSpan >= minBreakSeconds && forwardSpan <= maxBreakSeconds)
+                        Consider(sorted[i].End, sceneTime);
+                }
+                if (isolatedBefore)
+                {
+                    var backwardSpan = sorted[i].Start - sceneTime;
+                    if (backwardSpan >= minBreakSeconds && backwardSpan <= maxBreakSeconds)
+                        Consider(sceneTime, sorted[i].Start);
+                }
+            }
+        }
+
+        // A scene cut near several different black dips can produce overlapping candidates;
+        // same resolution as FindBlackBridgedBreaks — strongest absence evidence wins, and
+        // overlapping losers are dropped rather than left to double-count the same break.
+        var claimed = new List<(double Start, double End)>();
+        foreach (var c in rawCandidates.OrderByDescending(c => c.AbsentFraction))
+        {
+            if (claimed.Any(k => c.Start < k.End && c.End > k.Start)) continue;
+            claimed.Add((c.Start, c.End));
+            results.Add((c.Start, c.End));
+        }
+
+        return results.OrderBy(c => c.Start).ToList();
+
+        void Consider(double start, double end)
+        {
+            var fraction = ComputeAbsentFraction(scores!, baseline!, start, end, softDropMargin);
+            if (fraction >= minAbsentFraction) rawCandidates.Add((start, end, fraction));
+        }
+    }
+
     private static double ComputeAbsentFraction(
         List<SampleScore> scores, double[] baseline, double rangeStart, double rangeEnd, double softDropMargin)
     {
@@ -995,7 +1063,8 @@ public static class Analyzer
         List<(double Start, double End)>? silenceIntervals = null,
         double maxNudgeSeconds = 6.0,
         int gridSteps = 200,
-        bool favorKeepingProgram = false)
+        bool favorKeepingProgram = false,
+        List<double>? sceneChangeTimes = null)
     {
         const double maxDrop = 0.6;
         var baseline = ComputeLocalBaseline(scores, intervalSeconds, windowRadiusSeconds);
@@ -1071,6 +1140,12 @@ public static class Analyzer
             var finalBridgedBreaks = FindBlackBridgedBreaks(blackIntervals, scores, finalBridgeBaseline, minAbsentFraction: adaptiveBridgeFraction);
             finalSegments = MergeBlackBridgedBreaks(finalSegments, finalBridgedBreaks);
 
+            if (sceneChangeTimes is not null)
+            {
+                var sceneBridgedBreaks = FindSceneChangeBridgedBreaks(blackIntervals, sceneChangeTimes, scores, finalBridgeBaseline, minAbsentFraction: adaptiveBridgeFraction);
+                finalSegments = MergeBlackBridgedBreaks(finalSegments, sceneBridgedBreaks);
+            }
+
             var adaptiveSustainedFraction = double.IsNaN(signalSeparation) ? 0.60 : AdaptiveAbsenceFractionFloor(0.60, FavorProgramSustainedAbsenceFraction, signalSeparation);
             if (favorKeepingProgram) adaptiveSustainedFraction = Math.Max(adaptiveSustainedFraction, FavorProgramSustainedAbsenceFraction);
             var cutoff = baseline.Select(b => b - chosen).ToArray();
@@ -1100,11 +1175,12 @@ public static class Analyzer
         List<(double Start, double End)>? blackIntervals = null,
         List<(double Start, double End)>? silenceIntervals = null,
         double maxNudgeSeconds = 6.0,
-        bool favorKeepingProgram = false)
+        bool favorKeepingProgram = false,
+        List<double>? sceneChangeTimes = null)
     {
         var (adaptiveSegments, drop) = FindAdaptiveThresholdForTarget(
             scores, intervalSeconds, targetProgramSeconds, windowRadiusSeconds, adUnitSeconds, minBreakSeconds,
-            blackIntervals, silenceIntervals, maxNudgeSeconds, favorKeepingProgram: favorKeepingProgram);
+            blackIntervals, silenceIntervals, maxNudgeSeconds, favorKeepingProgram: favorKeepingProgram, sceneChangeTimes: sceneChangeTimes);
 
         var (absoluteSegments, threshold) = FindThresholdForTarget(
             scores, intervalSeconds, targetProgramSeconds, adUnitSeconds, minBreakSeconds,
@@ -1146,6 +1222,15 @@ public static class Analyzer
             if (favorKeepingProgram) sustainedFraction = Math.Max(sustainedFraction, FavorProgramSustainedAbsenceFraction);
             var sustainedAbsenceBreaks = FindSustainedAbsenceBreaks(scores, winningCutoff, intervalSeconds, blackIntervals, silenceIntervals, minAbsentFraction: sustainedFraction);
             winningSegments = MergeBlackBridgedBreaks(winningSegments, sustainedAbsenceBreaks);
+
+            if (sceneChangeTimes is not null)
+            {
+                var bridgeFraction = double.IsNaN(winningSeparation) ? 0.40 : AdaptiveAbsenceFractionFloor(0.40, FavorProgramAbsentFraction, winningSeparation);
+                if (favorKeepingProgram) bridgeFraction = Math.Max(bridgeFraction, FavorProgramAbsentFraction);
+                var absoluteBaseline = ComputeLocalBaseline(scores, intervalSeconds, windowRadiusSeconds);
+                var sceneBridgedBreaks = FindSceneChangeBridgedBreaks(blackIntervals, sceneChangeTimes, scores, absoluteBaseline, minAbsentFraction: bridgeFraction);
+                winningSegments = MergeBlackBridgedBreaks(winningSegments, sceneBridgedBreaks);
+            }
         }
 
         return (winningSegments, winningThreshold, usedAdaptive);

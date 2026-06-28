@@ -38,6 +38,24 @@ else
     File.WriteAllText(cachePath, JsonSerializer.Serialize(toSave));
 }
 
+List<double>? sceneChanges = null;
+if (args.Contains("--scene-bridge"))
+{
+    var sceneCachePath = video + ".scenechange.cache.json";
+    if (File.Exists(sceneCachePath))
+    {
+        Console.WriteLine("Loading cached scene changes...");
+        sceneChanges = JsonSerializer.Deserialize<double[]>(File.ReadAllText(sceneCachePath))!.ToList();
+    }
+    else
+    {
+        Console.WriteLine("Scanning scene changes (full decode pass — will be cached for next time)...");
+        sceneChanges = await Ffmpeg.DetectSceneChangesAsync(video, duration);
+        File.WriteAllText(sceneCachePath, JsonSerializer.Serialize(sceneChanges));
+    }
+    Console.WriteLine($"Found {sceneChanges.Count} scene change(s).");
+}
+
 Console.WriteLine("Scoring thumbnails against reference...");
 var scores = Analyzer.ScoreThumbnails(thumbsDir, config.ReferenceImagePath, interval);
 
@@ -65,13 +83,13 @@ else if (args.Contains("--auto-strategy"))
 {
     bool usedAdaptive;
     (segments, drop, usedAdaptive) = Analyzer.SelectBestThresholdStrategy(
-        scores, interval, expectedMinutes * 60.0, blackIntervals: black, silenceIntervals: silence);
+        scores, interval, expectedMinutes * 60.0, blackIntervals: black, silenceIntervals: silence, sceneChangeTimes: sceneChanges);
     Console.WriteLine($"Auto-selected {(usedAdaptive ? "adaptive" : "absolute")} strategy, threshold {drop:F4}");
 }
 else
 {
     (segments, drop) = Analyzer.FindAdaptiveThresholdForTarget(
-        scores, interval, expectedMinutes * 60.0, blackIntervals: black, silenceIntervals: silence);
+        scores, interval, expectedMinutes * 60.0, blackIntervals: black, silenceIntervals: silence, sceneChangeTimes: sceneChanges);
     Console.WriteLine($"Settled on drop threshold {drop:F4}");
 }
 

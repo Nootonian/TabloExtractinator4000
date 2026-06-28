@@ -152,6 +152,32 @@ public static class Ffmpeg
         return (black, silence);
     }
 
+    // Detects significant visual scene cuts, independent of the logo signal entirely — ffmpeg's
+    // built-in "scene" score combines frame-to-frame luma and chroma difference into a single
+    // 0-1 value (a hard cut scores well above this; ordinary motion or a slow pan doesn't), so
+    // there's no need for a custom motion estimator. Only useful for one situation: a real break
+    // missing a black/silent bracket on one side. There's no way to fold this into the same pass
+    // as blackdetect/silencedetect (select drops frames, which would break blackdetect's
+    // frame-by-frame view), so this costs a second full decode — only worth paying when there's
+    // an unbracketed gap to actually use it for (see FindSceneChangeBridgedBreaks).
+    public static async Task<List<double>> DetectSceneChangesAsync(
+        string videoPath, double durationSeconds, double threshold = 0.3,
+        IProgress<double>? progress = null, CancellationToken ct = default)
+    {
+        var args = new[]
+        {
+            "-i", videoPath,
+            "-vf", $"select='gt(scene,{threshold.ToString(System.Globalization.CultureInfo.InvariantCulture)})',showinfo",
+            "-f", "null", "-",
+        };
+
+        var (_, stderr) = await RunFfmpegWithProgressAsync(args, durationSeconds, progress, ct);
+
+        return System.Text.RegularExpressions.Regex.Matches(stderr, @"pts_time:(?<t>[\d.]+)")
+            .Select(m => double.Parse(m.Groups["t"].Value, System.Globalization.CultureInfo.InvariantCulture))
+            .ToList();
+    }
+
     // Checks whether this ffmpeg build can use the NVIDIA NVENC HEVC encoder
     // (present on RTX/GTX cards with up-to-date drivers).
     public static async Task<bool> IsNvencAvailableAsync(CancellationToken ct = default)
