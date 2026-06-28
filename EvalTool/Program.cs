@@ -100,6 +100,17 @@ if (args.Contains("--bridge"))
     segments = Analyzer.MergeBlackBridgedBreaks(segments, bridged);
 }
 
+if (args.Contains("--sustained-absence"))
+{
+    var sustainedBaseline = Analyzer.ComputeLocalBaseline(scores, interval, Analyzer.LocalWindowSeconds);
+    var sustainedCutoff = sustainedBaseline.Select(b => b - drop).ToArray();
+    var sustained = Analyzer.FindSustainedAbsenceBreaks(scores, sustainedCutoff, interval, black, silence);
+    Console.WriteLine($"Sustained-absence candidates: {sustained.Count}");
+    foreach (var b in sustained)
+        Console.WriteLine($"  sustained {TimeSpan.FromSeconds(b.Start):hh\\:mm\\:ss} - {TimeSpan.FromSeconds(b.End):hh\\:mm\\:ss}");
+    segments = Analyzer.MergeBlackBridgedBreaks(segments, sustained);
+}
+
 if (args.Contains("--trim-promo"))
 {
     var beforeCount = segments.Count(s => s.IsCommercial);
@@ -116,6 +127,40 @@ var groundTruth = isCutFormat
     : Eval.ParseKeptIntervalsFromTsv(tsvPath);
 var result = Eval.Score(segments, groundTruth, duration);
 Eval.PrintReport(result, segments, groundTruth);
+
+if (args.Contains("--absence-stats"))
+{
+    var baseline = Analyzer.ComputeLocalBaseline(scores, interval, Analyzer.LocalWindowSeconds);
+    var cutoff = baseline.Select(b => b - drop).ToArray();
+    bool IsAbsent(int i) => scores[i].Similarity < cutoff[i];
+
+    double AbsenceFraction(double start, double end)
+    {
+        var indices = Enumerable.Range(0, scores.Count).Where(i => scores[i].TimeSeconds >= start && scores[i].TimeSeconds < end).ToList();
+        if (indices.Count == 0) return double.NaN;
+        return indices.Count(IsAbsent) / (double)indices.Count;
+    }
+
+    Console.WriteLine();
+    Console.WriteLine("--- Absence-fraction stats (ground-truth breaks vs. control windows mid-program) ---");
+    var cutGaps = new List<(double Start, double End)>();
+    for (int i = 0; i < groundTruth.Count - 1; i++)
+        cutGaps.Add((groundTruth[i].End, groundTruth[i + 1].Start));
+
+    foreach (var (s, e) in cutGaps)
+    {
+        var frac = AbsenceFraction(s, e);
+        Console.WriteLine($"  BREAK  {TimeSpan.FromSeconds(s):hh\\:mm\\:ss}-{TimeSpan.FromSeconds(e):hh\\:mm\\:ss} ({e - s,6:F0}s)  absence={frac:P0}");
+    }
+
+    foreach (var (s, e) in groundTruth)
+    {
+        if (e - s < 60) continue;
+        var midStart = s + (e - s) / 2 - 30;
+        var frac = AbsenceFraction(midStart, midStart + 60);
+        Console.WriteLine($"  CTRL   {TimeSpan.FromSeconds(midStart):hh\\:mm\\:ss}-{TimeSpan.FromSeconds(midStart + 60):hh\\:mm\\:ss} (60s, mid-program)  absence={frac:P0}");
+    }
+}
 
 var inspectArgIndex = Array.IndexOf(args, "--inspect");
 if (inspectArgIndex >= 0)

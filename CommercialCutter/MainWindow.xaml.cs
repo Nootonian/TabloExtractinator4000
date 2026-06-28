@@ -538,6 +538,19 @@ public partial class MainWindow : Window
                     var addedCount = segments.Count(s => s.IsCommercial) - beforeBridgeCount;
                     if (addedCount > 0)
                         Log($"Found {addedCount} additional break(s) via black-bridge detection (bug stayed visible through them).");
+
+                    // A real break missing a black/silence bracket on either side gets no benefit
+                    // from black-bridging at all — this catches those independently, from sustained
+                    // logo-absence alone. See FindSustainedAbsenceBreaks for why this only helps on
+                    // recordings where the logo signal is clean enough for absence to mean something.
+                    var sustainedAbsence = favorKeepingProgram
+                        ? Analyzer.FindSustainedAbsenceBreaks(scores, thresholdCurve, interval, black, silence, minAbsentFraction: Analyzer.FavorProgramSustainedAbsenceFraction)
+                        : Analyzer.FindSustainedAbsenceBreaks(scores, thresholdCurve, interval, black, silence);
+                    var beforeSustainedCount = segments.Count(s => s.IsCommercial);
+                    segments = Analyzer.MergeBlackBridgedBreaks(segments, sustainedAbsence);
+                    var addedSustainedCount = segments.Count(s => s.IsCommercial) - beforeSustainedCount;
+                    if (addedSustainedCount > 0)
+                        Log($"Found {addedSustainedCount} additional break(s) via sustained logo-absence (no black bracket needed).");
                 }
 
                 if (trimEdgePromos && black is not null && silence is not null)
@@ -970,17 +983,35 @@ public partial class MainWindow : Window
                         row.Status = "Analyzing";
                         var scores = await Task.Run(() => Analyzer.ScoreThumbnails(thumbsDir, config.ReferenceImagePath, interval), ct);
                         List<Segment> segments;
+                        double[] batchCutoff;
+                        var batchBaseline = Analyzer.ComputeLocalBaseline(scores, interval, Analyzer.LocalWindowSeconds);
                         if (hasExpectedLength)
                         {
-                            segments = isAdaptive
-                                ? Analyzer.FindAdaptiveThresholdForTarget(scores, interval, expectedMinutes * 60.0, Analyzer.LocalWindowSeconds, adUnitSeconds, minBreakSeconds, black, silence, maxNudgeSeconds).Segments
-                                : Analyzer.FindThresholdForTarget(scores, interval, expectedMinutes * 60.0, adUnitSeconds, minBreakSeconds, black, silence, maxNudgeSeconds).Segments;
+                            if (isAdaptive)
+                            {
+                                var (found, drop) = Analyzer.FindAdaptiveThresholdForTarget(scores, interval, expectedMinutes * 60.0, Analyzer.LocalWindowSeconds, adUnitSeconds, minBreakSeconds, black, silence, maxNudgeSeconds);
+                                segments = found;
+                                batchCutoff = batchBaseline.Select(b => b - drop).ToArray();
+                            }
+                            else
+                            {
+                                var (found, threshold) = Analyzer.FindThresholdForTarget(scores, interval, expectedMinutes * 60.0, adUnitSeconds, minBreakSeconds, black, silence, maxNudgeSeconds);
+                                segments = found;
+                                batchCutoff = Enumerable.Repeat(threshold, scores.Count).ToArray();
+                            }
                         }
                         else
                         {
-                            segments = isAdaptive
-                                ? Analyzer.BuildSegmentsAdaptive(scores, interval, manualDip, Analyzer.LocalWindowSeconds, adUnitSeconds, minBreakSeconds)
-                                : Analyzer.BuildSegments(scores, interval, manualThreshold, adUnitSeconds, minBreakSeconds);
+                            if (isAdaptive)
+                            {
+                                segments = Analyzer.BuildSegmentsAdaptive(scores, interval, manualDip, Analyzer.LocalWindowSeconds, adUnitSeconds, minBreakSeconds);
+                                batchCutoff = batchBaseline.Select(b => b - manualDip).ToArray();
+                            }
+                            else
+                            {
+                                segments = Analyzer.BuildSegments(scores, interval, manualThreshold, adUnitSeconds, minBreakSeconds);
+                                batchCutoff = Enumerable.Repeat(manualThreshold, scores.Count).ToArray();
+                            }
                         }
 
                         if (refineTransitions && black is not null && silence is not null && !hasExpectedLength)
@@ -996,6 +1027,11 @@ public partial class MainWindow : Window
                         ? Analyzer.FindBlackBridgedBreaks(black, scores, bridgeBaseline, minAbsentFraction: Analyzer.FavorProgramAbsentFraction)
                         : Analyzer.FindBlackBridgedBreaks(black, scores, bridgeBaseline);
                             segments = Analyzer.MergeBlackBridgedBreaks(segments, bridged);
+
+                            var sustainedAbsence = favorKeepingProgram
+                                ? Analyzer.FindSustainedAbsenceBreaks(scores, batchCutoff, interval, black, silence, minAbsentFraction: Analyzer.FavorProgramSustainedAbsenceFraction)
+                                : Analyzer.FindSustainedAbsenceBreaks(scores, batchCutoff, interval, black, silence);
+                            segments = Analyzer.MergeBlackBridgedBreaks(segments, sustainedAbsence);
                         }
 
                         if (trimEdgePromos && black is not null && silence is not null)

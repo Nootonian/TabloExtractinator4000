@@ -42,6 +42,12 @@ public static class Analyzer
     // 0.70 sits comfortably past where most episodes plateau without being needlessly extreme.
     public const double FavorProgramAbsentFraction = 0.70;
 
+    // Same idea as FavorProgramAbsentFraction, for FindSustainedAbsenceBreaks' own fraction floor
+    // (default 0.60) — a candidate with no black-event corroboration at all on its own (a snap
+    // within tolerance is optional, not required) deserves a higher bar before "favor keeping
+    // program" mode trusts it.
+    public const double FavorProgramSustainedAbsenceFraction = 0.80;
+
     // Scores every thumbnail's similarity to the reference logo crop. Classification
     // (what threshold counts as "logo present") happens separately in BuildSegments,
     // so the same scores can be re-classified at different thresholds without re-reading images.
@@ -1040,7 +1046,104 @@ public static class Analyzer
             finalSegments = ValidateBreaksAgainstBumpers(finalSegments, blackIntervals, silenceIntervals);
             finalSegments = RefineBoundariesWithBlackAndSilence(finalSegments, blackIntervals, silenceIntervals, maxNudgeSeconds);
             finalSegments = MergeBlackBridgedBreaks(finalSegments, bridgedBreaks);
+
+            var cutoff = baseline.Select(b => b - chosen).ToArray();
+            var sustainedAbsenceBreaks = FindSustainedAbsenceBreaks(
+                scores, cutoff, intervalSeconds, blackIntervals, silenceIntervals);
+            finalSegments = MergeBlackBridgedBreaks(finalSegments, sustainedAbsenceBreaks);
         }
         return (finalSegments, chosen);
+    }
+
+    // Detects breaks purely from sustained logo-absence, without requiring a black-event bracket
+    // on either side. FindBlackBridgedBreaks credits absence fraction too, but only as
+    // corroboration for an already-paired black-event bracket — a real break missing a clean
+    // bracket on one or both sides (a known, recurring failure category, since not every break
+    // has an isolated black/silence dip right at its edges) gets no benefit from it at all.
+    //
+    // Validated directly against several previously-tracked episodes before adding this: when the
+    // logo signal is clean, sustained absence over a real break measured 61-100%, against 5-55%
+    // for ordinary mid-program windows in the same episode — a strong, near-standalone signal on
+    // its own. It isn't universal: a noisy/weak logo signal (a translucent watermark with soft
+    // compositing edges blending into varying backgrounds, rather than a crisp solid block) can
+    // show just as much spurious absence in ordinary program as in a real break — one tested
+    // episode showed real breaks as low as 12% against program control windows as high as 88%,
+    // fully inverted. That's exactly why this is one additional candidate source merged alongside
+    // the others (black-bridging, adaptive threshold) rather than a replacement for any of them —
+    // different recordings need different combinations of evidence, depending on how clean their
+    // own logo signal turns out to be, and no single technique reaches every case.
+    public static List<(double Start, double End)> FindSustainedAbsenceBreaks(
+        List<SampleScore> scores, double[] cutoff, double intervalSeconds,
+        List<(double Start, double End)>? blackIntervals = null, List<(double Start, double End)>? silenceIntervals = null,
+        double minBreakSeconds = 59.0, double maxBreakSeconds = 300.0,
+        double minAbsentFraction = 0.60, double windowSeconds = 30.0)
+    {
+        var n = scores.Count;
+        if (n == 0) return new();
+
+        // Takes the per-sample cutoff directly (rather than a separate baseline + drop) so every
+        // caller — adaptive search, a manual local-dip, or a flat manual similarity threshold —
+        // can reuse whatever "presence" cutoff it already computed for its own classification,
+        // instead of this needing to know which kind of threshold produced it.
+        var isAbsent = new bool[n];
+        for (int i = 0; i < n; i++) isAbsent[i] = scores[i].Similarity < cutoff[i];
+
+        // A sliding window rather than a single-sample test: an isolated noisy sample shouldn't
+        // flip a verdict, but a sustained stretch where most samples read absent is exactly the
+        // "dead giveaway" case — something is going on here even without a black bracket to anchor
+        // it to.
+        var windowRadius = Math.Max(1, (int)Math.Round(windowSeconds / intervalSeconds / 2));
+        var candidate = new bool[n];
+        for (int i = 0; i < n; i++)
+        {
+            int lo = Math.Max(0, i - windowRadius), hi = Math.Min(n - 1, i + windowRadius);
+            int absentCount = 0;
+            for (int j = lo; j <= hi; j++) if (isAbsent[j]) absentCount++;
+            candidate[i] = (double)absentCount / (hi - lo + 1) >= minAbsentFraction;
+        }
+
+        var results = new List<(double Start, double End)>();
+        int start = -1;
+        for (int i = 0; i < n; i++)
+        {
+            if (candidate[i] && start < 0) start = i;
+            if (!candidate[i] && start >= 0)
+            {
+                AddIfValid(start, i - 1);
+                start = -1;
+            }
+        }
+        if (start >= 0) AddIfValid(start, n - 1);
+
+        return results;
+
+        void AddIfValid(int loIdx, int hiIdx)
+        {
+            var s = scores[loIdx].TimeSeconds;
+            var e = scores[hiIdx].TimeSeconds + intervalSeconds;
+            var dur = e - s;
+            if (dur < minBreakSeconds || dur > maxBreakSeconds) return;
+            results.Add((SnapToNearbyEvent(s, isEnd: false), SnapToNearbyEvent(e, isEnd: true)));
+        }
+
+        // Boundaries derived purely from a sliding window are fuzzy by construction — they mark
+        // roughly where the sustained-absence stretch starts/ends, not a precise cut point. If
+        // there's any black or silence event nearby (even one too weak/unisolated to have formed
+        // its own bracket candidate elsewhere), snapping to it gives a real edge instead of an
+        // approximate one.
+        double SnapToNearbyEvent(double t, bool isEnd)
+        {
+            const double snapToleranceSeconds = 20.0;
+            var best = t;
+            var bestDistance = snapToleranceSeconds;
+            foreach (var (eventStart, eventEnd) in (blackIntervals ?? Enumerable.Empty<(double Start, double End)>())
+                     .Concat(silenceIntervals ?? Enumerable.Empty<(double Start, double End)>()))
+            {
+                var eventEdge = isEnd ? eventEnd : eventStart;
+                var distance = Math.Abs(eventEdge - t);
+                if (distance < bestDistance) { bestDistance = distance; best = eventEdge; }
+            }
+            return best;
+        }
     }
 }

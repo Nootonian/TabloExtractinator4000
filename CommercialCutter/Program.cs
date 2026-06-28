@@ -175,6 +175,9 @@ public static class Program
             var bridgeBaseline = Analyzer.ComputeLocalBaseline(scores, interval, 300.0);
             var bridged = Analyzer.FindBlackBridgedBreaks(black, scores, bridgeBaseline);
             segments = Analyzer.MergeBlackBridgedBreaks(segments, bridged);
+            var sustainedCutoff = Enumerable.Repeat(threshold, scores.Count).ToArray();
+            var sustained = Analyzer.FindSustainedAbsenceBreaks(scores, sustainedCutoff, interval, black, silence);
+            segments = Analyzer.MergeBlackBridgedBreaks(segments, sustained);
             Console.WriteLine($"Found {black.Count} black dip(s), {silence.Count} silent dip(s).");
             segments = Analyzer.RemoveDegenerateSegments(segments);
             segments = Analyzer.ExtendLastSegmentToDuration(segments, duration);
