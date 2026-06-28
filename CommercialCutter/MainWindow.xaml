@@ -273,9 +273,8 @@
                 <TextBox x:Name="MaxNudgeSecondsBox" DockPanel.Dock="Left" Width="60" Text="6" VerticalContentAlignment="Center" />
             </DockPanel>
             <TextBlock TextWrapping="Wrap" Foreground="{StaticResource MutedFg}" Margin="0,0,0,8"
-                       Text="A network's own promos for its other shows usually keep that network's bug visible the whole time — so logo-absence can't see them the way it sees a real commercial. This looks for a black/silent cut near the very start/end of the recording instead, independent of the logo signal, and trims up to it. Requires the option above to be on." />
+                       Text="A network's own promos for its other shows usually keep that network's bug visible the whole time — so logo-absence can't see them the way it sees a real commercial. This always looks for a black/silent cut near the very start/end of the recording instead, independent of the logo signal, and trims up to it if found — it's a no-op if it can't find one, so there's nothing to turn off." />
             <DockPanel Margin="0,0,0,8" LastChildFill="False">
-                <CheckBox x:Name="TrimEdgePromosCheckBox" DockPanel.Dock="Left" Content="Trim leading/trailing network promo" Margin="0,0,16,0" />
                 <TextBlock DockPanel.Dock="Left" Text="Max promo length (s):" VerticalAlignment="Center" Margin="0,0,8,0" />
                 <TextBox x:Name="MaxPromoSecondsBox" DockPanel.Dock="Left" Width="60" Text="90" VerticalContentAlignment="Center" />
             </DockPanel>

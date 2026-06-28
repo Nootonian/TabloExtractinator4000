@@ -16,7 +16,6 @@ public class AppSettings
     public double? ExpectedLengthMinutes { get; set; }
     public double? ManualThreshold { get; set; }
     public double? ManualDip { get; set; }
-    public bool TrimEdgePromos { get; set; } = false;
     public double MaxPromoSeconds { get; set; } = 90.0;
     public bool FavorKeepingProgram { get; set; } = false;
     public string? LastVideoFolder { get; set; }

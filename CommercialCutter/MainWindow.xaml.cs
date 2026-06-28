@@ -71,7 +71,6 @@ public partial class MainWindow : Window
         if (s.ExpectedLengthMinutes is { } expectedLength) ExpectedLengthBox.Text = expectedLength.ToString(CultureInfo.InvariantCulture);
         if (s.ManualThreshold is { } manualThresholdSetting) ThresholdBox.Text = manualThresholdSetting.ToString(CultureInfo.InvariantCulture);
         if (s.ManualDip is { } manualDipSetting) AdaptiveDipBox.Text = manualDipSetting.ToString(CultureInfo.InvariantCulture);
-        TrimEdgePromosCheckBox.IsChecked = s.TrimEdgePromos;
         MaxPromoSecondsBox.Text = s.MaxPromoSeconds.ToString(CultureInfo.InvariantCulture);
         FavorKeepingProgramCheckBox.IsChecked = s.FavorKeepingProgram;
 
@@ -106,7 +105,6 @@ public partial class MainWindow : Window
         _settings.ExpectedLengthMinutes = double.TryParse(ExpectedLengthBox.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out var expectedLength) ? expectedLength : null;
         _settings.ManualThreshold       = double.TryParse(ThresholdBox.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out var manualThresholdValue) ? manualThresholdValue : null;
         _settings.ManualDip             = double.TryParse(AdaptiveDipBox.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out var manualDipValue) ? manualDipValue : null;
-        _settings.TrimEdgePromos        = TrimEdgePromosCheckBox.IsChecked == true;
         if (double.TryParse(MaxPromoSecondsBox.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out var maxPromo) && maxPromo > 0)
             _settings.MaxPromoSeconds = maxPromo;
         _settings.FavorKeepingProgram   = FavorKeepingProgramCheckBox.IsChecked == true;
@@ -432,7 +430,7 @@ public partial class MainWindow : Window
             return;
         }
         var favorKeepingProgram = FavorKeepingProgramCheckBox.IsChecked == true;
-        var trimEdgePromos = TrimEdgePromosCheckBox.IsChecked == true;
+        const bool trimEdgePromos = true; // always-on: a no-op when it can't find evidence, so there's nothing for a user toggle to usefully turn off
         var maxPromoSeconds = 90.0;
         if (trimEdgePromos &&
             (!double.TryParse(MaxPromoSecondsBox.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out maxPromoSeconds) || maxPromoSeconds <= 0))
@@ -472,7 +470,8 @@ public partial class MainWindow : Window
                     if (isAdaptive)
                     {
                         var (found, drop) = Analyzer.FindAdaptiveThresholdForTarget(
-                            scores, interval, expectedMinutes * 60.0, Analyzer.LocalWindowSeconds, adUnitSeconds, minBreakSeconds, black, silence, maxNudgeSeconds);
+                            scores, interval, expectedMinutes * 60.0, Analyzer.LocalWindowSeconds, adUnitSeconds, minBreakSeconds, black, silence, maxNudgeSeconds,
+                            favorKeepingProgram: favorKeepingProgram);
                         segments = found;
                         usedThresholdLabel = $"local baseline − {drop:F3}";
                         var baseline = Analyzer.ComputeLocalBaseline(scores, interval, Analyzer.LocalWindowSeconds);
@@ -521,7 +520,12 @@ public partial class MainWindow : Window
                     }
                 }
 
-                if (refineTransitions && black is not null)
+                // The hasExpectedLength+isAdaptive path above already did its own bridging and
+                // sustained-absence merge internally, using a fraction it measured directly
+                // against this recording's own signal — redoing it here with a flat default could
+                // only ever loosen that (merging is additive, never subtractive), silently
+                // undoing the caution it just calculated.
+                if (refineTransitions && black is not null && !(hasExpectedLength && isAdaptive))
                 {
                     // Some networks keep their bug visible through most of a commercial pod —
                     // logo-absence can't see that no matter the threshold, but the pod is still
@@ -930,7 +934,7 @@ public partial class MainWindow : Window
             return;
         }
         var favorKeepingProgram = FavorKeepingProgramCheckBox.IsChecked == true;
-        var trimEdgePromos = TrimEdgePromosCheckBox.IsChecked == true;
+        const bool trimEdgePromos = true; // always-on: a no-op when it can't find evidence, so there's nothing for a user toggle to usefully turn off
         var maxPromoSeconds = 90.0;
         if (trimEdgePromos &&
             (!double.TryParse(MaxPromoSecondsBox.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out maxPromoSeconds) || maxPromoSeconds <= 0))
@@ -989,7 +993,8 @@ public partial class MainWindow : Window
                         {
                             if (isAdaptive)
                             {
-                                var (found, drop) = Analyzer.FindAdaptiveThresholdForTarget(scores, interval, expectedMinutes * 60.0, Analyzer.LocalWindowSeconds, adUnitSeconds, minBreakSeconds, black, silence, maxNudgeSeconds);
+                                var (found, drop) = Analyzer.FindAdaptiveThresholdForTarget(scores, interval, expectedMinutes * 60.0, Analyzer.LocalWindowSeconds, adUnitSeconds, minBreakSeconds, black, silence, maxNudgeSeconds,
+                                    favorKeepingProgram: favorKeepingProgram);
                                 segments = found;
                                 batchCutoff = batchBaseline.Select(b => b - drop).ToArray();
                             }
@@ -1020,7 +1025,12 @@ public partial class MainWindow : Window
                             segments = Analyzer.RefineBoundariesWithBlackAndSilence(segments, black, silence, maxNudgeSeconds);
                         }
 
-                        if (refineTransitions && black is not null)
+                        // The hasExpectedLength+isAdaptive path above already did its own bridging
+                        // and sustained-absence merge internally, using a fraction it measured
+                        // directly against this recording's own signal — redoing it here with a
+                        // flat default could only ever loosen that (merging is additive, never
+                        // subtractive), silently undoing the caution it just calculated.
+                        if (refineTransitions && black is not null && !(hasExpectedLength && isAdaptive))
                         {
                             var bridgeBaseline = Analyzer.ComputeLocalBaseline(scores, interval, Analyzer.LocalWindowSeconds);
                             var bridged = favorKeepingProgram

@@ -994,7 +994,8 @@ public static class Analyzer
         List<(double Start, double End)>? blackIntervals = null,
         List<(double Start, double End)>? silenceIntervals = null,
         double maxNudgeSeconds = 6.0,
-        int gridSteps = 200)
+        int gridSteps = 200,
+        bool favorKeepingProgram = false)
     {
         const double maxDrop = 0.6;
         var baseline = ComputeLocalBaseline(scores, intervalSeconds, windowRadiusSeconds);
@@ -1014,6 +1015,17 @@ public static class Analyzer
         // raw threshold. So: try that first, and only fall back to the full grid search if it
         // lands well outside the user's expected length — a sign this content doesn't fit the
         // usual pattern and the length target is the best signal available after all.
+        // How much to trust additional absence-only evidence (black-bridging, sustained-absence)
+        // beyond what's already corroborated isn't a constant — it depends on how clean *this*
+        // recording's own logo signal turns out to be, and that's only knowable by looking at the
+        // recording itself. Measured directly: a translucent/soft-edged bug can show as much
+        // spurious absence in ordinary program as in a real break, while a crisp solid-block bug
+        // separates the two cleanly. Rather than ask the user to characterize their own bug's
+        // signal quality, estimate it from the safe-default pass already computed below (it's
+        // already corroborated against black/silence, so it's a reasonable proxy for "probable
+        // break" regions even before this function has picked a final threshold) and tighten the
+        // absence-only evidence bar automatically when that signal doesn't separate cleanly.
+        var signalSeparation = double.NaN;
         if (blackIntervals is not null && silenceIntervals is not null)
         {
             var safeSegments = BuildSegmentsAdaptiveFromBaseline(scores, intervalSeconds, SafeDefaultDip, baseline, adUnitSeconds, minBreakSeconds);
@@ -1023,6 +1035,9 @@ public static class Analyzer
             var safeProgramTotal = safeSegments.Where(s => !s.IsCommercial).Sum(s => s.DurationSeconds);
             if (Math.Abs(safeProgramTotal - targetProgramSeconds) <= Math.Max(180.0, targetProgramSeconds * 0.1))
                 return (safeSegments, SafeDefaultDip);
+
+            var safeCutoff = baseline.Select(b => b - SafeDefaultDip).ToArray();
+            signalSeparation = EstimateAbsenceSignalSeparation(scores, safeCutoff, safeSegments);
         }
 
         for (int i = 0; i <= gridSteps; i++)
@@ -1045,14 +1060,63 @@ public static class Analyzer
         {
             finalSegments = ValidateBreaksAgainstBumpers(finalSegments, blackIntervals, silenceIntervals);
             finalSegments = RefineBoundariesWithBlackAndSilence(finalSegments, blackIntervals, silenceIntervals, maxNudgeSeconds);
-            finalSegments = MergeBlackBridgedBreaks(finalSegments, bridgedBreaks);
 
+            // Falling through to here means the safe-default pass didn't land near the target on
+            // its own, so signalSeparation reflects a real measurement of this recording's signal
+            // (not the NaN "never measured" case) — recompute bridging with whatever bar that
+            // measurement calls for, rather than the plain default used for the coarse grid search.
+            var adaptiveBridgeFraction = double.IsNaN(signalSeparation) ? 0.40 : AdaptiveAbsenceFractionFloor(0.40, FavorProgramAbsentFraction, signalSeparation);
+            if (favorKeepingProgram) adaptiveBridgeFraction = Math.Max(adaptiveBridgeFraction, FavorProgramAbsentFraction);
+            var finalBridgeBaseline = ComputeLocalBaseline(scores, intervalSeconds, windowRadiusSeconds);
+            var finalBridgedBreaks = FindBlackBridgedBreaks(blackIntervals, scores, finalBridgeBaseline, minAbsentFraction: adaptiveBridgeFraction);
+            finalSegments = MergeBlackBridgedBreaks(finalSegments, finalBridgedBreaks);
+
+            var adaptiveSustainedFraction = double.IsNaN(signalSeparation) ? 0.60 : AdaptiveAbsenceFractionFloor(0.60, FavorProgramSustainedAbsenceFraction, signalSeparation);
+            if (favorKeepingProgram) adaptiveSustainedFraction = Math.Max(adaptiveSustainedFraction, FavorProgramSustainedAbsenceFraction);
             var cutoff = baseline.Select(b => b - chosen).ToArray();
             var sustainedAbsenceBreaks = FindSustainedAbsenceBreaks(
-                scores, cutoff, intervalSeconds, blackIntervals, silenceIntervals);
+                scores, cutoff, intervalSeconds, blackIntervals, silenceIntervals, minAbsentFraction: adaptiveSustainedFraction);
             finalSegments = MergeBlackBridgedBreaks(finalSegments, sustainedAbsenceBreaks);
         }
         return (finalSegments, chosen);
+    }
+
+    // How well this recording's logo-absence signal separates real breaks from ordinary program,
+    // measured directly from it rather than assumed: average absence fraction inside segments
+    // already classified (and corroborated) as commercial, minus the same for segments classified
+    // as program. A clean solid-block bug separates these by a wide margin; a translucent/soft-
+    // edged bug can show as much absence in ordinary program as in a real break, collapsing this
+    // toward zero or negative. NaN if there's nothing of one kind to compare (e.g. no breaks found
+    // at all yet).
+    public static double EstimateAbsenceSignalSeparation(
+        List<SampleScore> scores, double[] cutoff, List<Segment> probableSegments)
+    {
+        double AbsenceFraction(double start, double end)
+        {
+            var indices = Enumerable.Range(0, scores.Count).Where(i => scores[i].TimeSeconds >= start && scores[i].TimeSeconds < end).ToList();
+            return indices.Count == 0 ? double.NaN : indices.Count(i => scores[i].Similarity < cutoff[i]) / (double)indices.Count;
+        }
+
+        var breakFractions = probableSegments.Where(s => s.IsCommercial).Select(s => AbsenceFraction(s.StartSeconds, s.EndSeconds)).Where(f => !double.IsNaN(f)).ToList();
+        var programFractions = probableSegments.Where(s => !s.IsCommercial).Select(s => AbsenceFraction(s.StartSeconds, s.EndSeconds)).Where(f => !double.IsNaN(f)).ToList();
+        if (breakFractions.Count == 0 || programFractions.Count == 0) return double.NaN;
+
+        return breakFractions.Average() - programFractions.Average();
+    }
+
+    // Maps a measured signal separation to an absence-fraction floor between the normal default
+    // and the stronger "favor program" bar: comfortable separation (>=0.25, seen on every clean-
+    // signal episode tested) trusts the normal default; zero or negative separation (seen on the
+    // one noisy-signal episode that motivated this — real breaks measured *lower* absence than
+    // ordinary program) demands the strongest bar automatically, regardless of whether the user
+    // turned on "favor keeping program" themselves. Linear in between.
+    private static double AdaptiveAbsenceFractionFloor(double normalValue, double favorValue, double signalSeparation)
+    {
+        const double comfortableSeparation = 0.25;
+        if (signalSeparation >= comfortableSeparation) return normalValue;
+        if (signalSeparation <= 0.0) return favorValue;
+        var t = signalSeparation / comfortableSeparation;
+        return favorValue + (normalValue - favorValue) * t;
     }
 
     // Detects breaks purely from sustained logo-absence, without requiring a black-event bracket
