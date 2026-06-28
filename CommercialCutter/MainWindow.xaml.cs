@@ -55,7 +55,6 @@ public partial class MainWindow : Window
         _settings = SettingsStore.Load();
         ApplySettingsToUi(_settings);
         CutMode_Changed(this, new RoutedEventArgs());
-        DetectionMode_Changed(this, new RoutedEventArgs());
 
         Closing += (_, _) => SaveSettingsFromUi();
     }
@@ -69,13 +68,9 @@ public partial class MainWindow : Window
         MaxNudgeSecondsBox.Text   = s.MaxNudgeSeconds.ToString(CultureInfo.InvariantCulture);
         HybridToleranceBox.Text   = s.HybridToleranceSeconds.ToString(CultureInfo.InvariantCulture);
         if (s.ExpectedLengthMinutes is { } expectedLength) ExpectedLengthBox.Text = expectedLength.ToString(CultureInfo.InvariantCulture);
-        if (s.ManualThreshold is { } manualThresholdSetting) ThresholdBox.Text = manualThresholdSetting.ToString(CultureInfo.InvariantCulture);
         if (s.ManualDip is { } manualDipSetting) AdaptiveDipBox.Text = manualDipSetting.ToString(CultureInfo.InvariantCulture);
         MaxPromoSecondsBox.Text = s.MaxPromoSeconds.ToString(CultureInfo.InvariantCulture);
         FavorKeepingProgramCheckBox.IsChecked = s.FavorKeepingProgram;
-
-        if (s.DetectionMode == "Absolute") AbsoluteModeRadio.IsChecked = true;
-        else AdaptiveModeRadio.IsChecked = true;
 
         switch (s.CutMode)
         {
@@ -100,10 +95,8 @@ public partial class MainWindow : Window
         _settings.MaxNudgeSeconds       = maxNudge >= 0 ? maxNudge : _settings.MaxNudgeSeconds;
         _settings.HybridToleranceSeconds = hybridTol >= 0 ? hybridTol : _settings.HybridToleranceSeconds;
         _settings.CutMode = FastCutRadio.IsChecked == true ? "Fast" : HybridCutRadio.IsChecked == true ? "Hybrid" : "Exact";
-        _settings.DetectionMode = AbsoluteModeRadio.IsChecked == true ? "Absolute" : "Adaptive";
 
         _settings.ExpectedLengthMinutes = double.TryParse(ExpectedLengthBox.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out var expectedLength) ? expectedLength : null;
-        _settings.ManualThreshold       = double.TryParse(ThresholdBox.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out var manualThresholdValue) ? manualThresholdValue : null;
         _settings.ManualDip             = double.TryParse(AdaptiveDipBox.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out var manualDipValue) ? manualDipValue : null;
         if (double.TryParse(MaxPromoSecondsBox.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out var maxPromo) && maxPromo > 0)
             _settings.MaxPromoSeconds = maxPromo;
@@ -115,14 +108,6 @@ public partial class MainWindow : Window
             _settings.LastBatchFolder = BatchFolderBox.Text;
 
         SettingsStore.Save(_settings);
-    }
-
-    private void DetectionMode_Changed(object sender, RoutedEventArgs e)
-    {
-        if (AdaptiveModePanel is null) return; // fires during InitializeComponent before fields exist
-        var adaptive = AdaptiveModeRadio.IsChecked == true;
-        AdaptiveModePanel.Visibility = adaptive ? Visibility.Visible : Visibility.Collapsed;
-        AbsoluteModePanel.Visibility = adaptive ? Visibility.Collapsed : Visibility.Visible;
     }
 
     [DllImport("dwmapi.dll")]
@@ -382,32 +367,25 @@ public partial class MainWindow : Window
             return;
         }
 
-        var isAdaptive = AdaptiveModeRadio.IsChecked == true;
         var manualDip = 0.0;
-        var manualThreshold = 0.0;
-        var hasManualThreshold = isAdaptive
-            ? double.TryParse(AdaptiveDipBox.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out manualDip)
-            : double.TryParse(ThresholdBox.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out manualThreshold);
+        var hasManualDip = double.TryParse(AdaptiveDipBox.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out manualDip);
         var hasExpectedLength  = double.TryParse(ExpectedLengthBox.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out var expectedMinutes);
 
-        if (!hasManualThreshold && !hasExpectedLength)
+        if (!hasManualDip && !hasExpectedLength)
         {
             // Neither field is required: with corroboration (the bumper-evidence checks, not the
             // raw threshold) on, a small fixed dip already gets excellent results regardless of
             // the specific recording — see Analyzer.SafeDefaultDip. Only fall back to demanding
-            // an input when there's no corroboration evidence to lean on, or in absolute-
-            // threshold mode, where there's no equally portable safe default to reach for.
-            if (isAdaptive && RefineTransitionsCheckBox.IsChecked == true)
+            // an input when there's no corroboration evidence to lean on.
+            if (RefineTransitionsCheckBox.IsChecked == true)
             {
                 manualDip = Analyzer.SafeDefaultDip;
-                hasManualThreshold = true;
+                hasManualDip = true;
                 Log($"No expected length or manual dip given — using the safe default ({Analyzer.SafeDefaultDip:F2}) since black/silence refinement is on.");
             }
             else
             {
-                Log(isAdaptive
-                    ? "Enter either an expected program length or a manual max-dip value."
-                    : "Enter either an expected program length or a manual similarity threshold.");
+                Log("Enter either an expected program length or a manual max-dip value.");
                 return;
             }
         }
@@ -466,29 +444,26 @@ public partial class MainWindow : Window
                 double[] thresholdCurve;
                 if (hasExpectedLength)
                 {
-                    Log($"Searching for a {(isAdaptive ? "local dip" : "threshold")} that yields ~{expectedMinutes:F0} min of program...");
-                    if (isAdaptive)
+                    Log($"Trying both local-adaptive and absolute-threshold strategies for ~{expectedMinutes:F0} min of program, will keep whichever fits this recording better...");
+                    var (found, threshold, isAdaptiveResult) = Analyzer.SelectBestThresholdStrategy(
+                        scores, interval, expectedMinutes * 60.0, Analyzer.LocalWindowSeconds, adUnitSeconds, minBreakSeconds, black, silence, maxNudgeSeconds,
+                        favorKeepingProgram: favorKeepingProgram);
+                    segments = found;
+                    if (isAdaptiveResult)
                     {
-                        var (found, drop) = Analyzer.FindAdaptiveThresholdForTarget(
-                            scores, interval, expectedMinutes * 60.0, Analyzer.LocalWindowSeconds, adUnitSeconds, minBreakSeconds, black, silence, maxNudgeSeconds,
-                            favorKeepingProgram: favorKeepingProgram);
-                        segments = found;
-                        usedThresholdLabel = $"local baseline − {drop:F3}";
+                        usedThresholdLabel = $"local baseline − {threshold:F3}";
                         var baseline = Analyzer.ComputeLocalBaseline(scores, interval, Analyzer.LocalWindowSeconds);
-                        thresholdCurve = baseline.Select(b => b - drop).ToArray();
-                        Log($"Settled on max dip {drop:F3} from local baseline.");
+                        thresholdCurve = baseline.Select(b => b - threshold).ToArray();
+                        Log($"Settled on local-adaptive mode, max dip {threshold:F3} from local baseline — separated real breaks from program more cleanly than a flat threshold did for this recording.");
                     }
                     else
                     {
-                        var (found, threshold) = Analyzer.FindThresholdForTarget(
-                            scores, interval, expectedMinutes * 60.0, adUnitSeconds, minBreakSeconds, black, silence, maxNudgeSeconds);
-                        segments = found;
                         usedThresholdLabel = threshold.ToString("F3", CultureInfo.InvariantCulture);
                         thresholdCurve = Enumerable.Repeat(threshold, scores.Count).ToArray();
-                        Log($"Settled on similarity threshold {threshold:F3}.");
+                        Log($"Settled on absolute-threshold mode, similarity cutoff {threshold:F3} — separated real breaks from program more cleanly than local-adaptive did for this recording.");
                     }
                 }
-                else if (isAdaptive)
+                else
                 {
                     segments = Analyzer.BuildSegmentsAdaptive(scores, interval, manualDip, Analyzer.LocalWindowSeconds, adUnitSeconds, minBreakSeconds);
                     usedThresholdLabel = $"local baseline − {manualDip:F3}";
@@ -504,28 +479,13 @@ public partial class MainWindow : Window
                         Log($"{droppedCount} uncorroborated break(s) dropped; remaining cuts nudged within {maxNudgeSeconds:F1}s.");
                     }
                 }
-                else
-                {
-                    segments = Analyzer.BuildSegments(scores, interval, manualThreshold, adUnitSeconds, minBreakSeconds);
-                    usedThresholdLabel = manualThreshold.ToString("F3", CultureInfo.InvariantCulture);
-                    thresholdCurve = Enumerable.Repeat(manualThreshold, scores.Count).ToArray();
 
-                    if (refineTransitions && black is not null && silence is not null)
-                    {
-                        var beforeCount = segments.Count(s => s.IsCommercial);
-                        segments = Analyzer.ValidateBreaksAgainstBumpers(segments, black, silence);
-                        var droppedCount = beforeCount - segments.Count(s => s.IsCommercial);
-                        segments = Analyzer.RefineBoundariesWithBlackAndSilence(segments, black, silence, maxNudgeSeconds);
-                        Log($"{droppedCount} uncorroborated break(s) dropped; remaining cuts nudged within {maxNudgeSeconds:F1}s.");
-                    }
-                }
-
-                // The hasExpectedLength+isAdaptive path above already did its own bridging and
+                // The hasExpectedLength path above already did its own bridging and
                 // sustained-absence merge internally, using a fraction it measured directly
                 // against this recording's own signal — redoing it here with a flat default could
                 // only ever loosen that (merging is additive, never subtractive), silently
                 // undoing the caution it just calculated.
-                if (refineTransitions && black is not null && !(hasExpectedLength && isAdaptive))
+                if (refineTransitions && black is not null && !hasExpectedLength)
                 {
                     // Some networks keep their bug visible through most of a commercial pod —
                     // logo-absence can't see that no matter the threshold, but the pod is still
@@ -892,26 +852,20 @@ public partial class MainWindow : Window
             return;
         }
 
-        var isAdaptive = AdaptiveModeRadio.IsChecked == true;
         var manualDip = 0.0;
-        var manualThreshold = 0.0;
-        var hasManualThreshold = isAdaptive
-            ? double.TryParse(AdaptiveDipBox.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out manualDip)
-            : double.TryParse(ThresholdBox.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out manualThreshold);
+        var hasManualDip = double.TryParse(AdaptiveDipBox.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out manualDip);
         var hasExpectedLength  = double.TryParse(ExpectedLengthBox.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out var expectedMinutes);
-        if (!hasManualThreshold && !hasExpectedLength)
+        if (!hasManualDip && !hasExpectedLength)
         {
-            if (isAdaptive && RefineTransitionsCheckBox.IsChecked == true)
+            if (RefineTransitionsCheckBox.IsChecked == true)
             {
                 manualDip = Analyzer.SafeDefaultDip;
-                hasManualThreshold = true;
+                hasManualDip = true;
                 Log($"No expected length or manual dip given — using the safe default ({Analyzer.SafeDefaultDip:F2}) since black/silence refinement is on.");
             }
             else
             {
-                Log(isAdaptive
-                ? "Enter either an expected program length or a manual max-dip value (step 3)."
-                : "Enter either an expected program length or a manual similarity threshold (step 3).");
+                Log("Enter either an expected program length or a manual max-dip value (step 3).");
                 return;
             }
         }
@@ -991,32 +945,18 @@ public partial class MainWindow : Window
                         var batchBaseline = Analyzer.ComputeLocalBaseline(scores, interval, Analyzer.LocalWindowSeconds);
                         if (hasExpectedLength)
                         {
-                            if (isAdaptive)
-                            {
-                                var (found, drop) = Analyzer.FindAdaptiveThresholdForTarget(scores, interval, expectedMinutes * 60.0, Analyzer.LocalWindowSeconds, adUnitSeconds, minBreakSeconds, black, silence, maxNudgeSeconds,
-                                    favorKeepingProgram: favorKeepingProgram);
-                                segments = found;
-                                batchCutoff = batchBaseline.Select(b => b - drop).ToArray();
-                            }
-                            else
-                            {
-                                var (found, threshold) = Analyzer.FindThresholdForTarget(scores, interval, expectedMinutes * 60.0, adUnitSeconds, minBreakSeconds, black, silence, maxNudgeSeconds);
-                                segments = found;
-                                batchCutoff = Enumerable.Repeat(threshold, scores.Count).ToArray();
-                            }
+                            var (found, threshold, isAdaptiveResult) = Analyzer.SelectBestThresholdStrategy(
+                                scores, interval, expectedMinutes * 60.0, Analyzer.LocalWindowSeconds, adUnitSeconds, minBreakSeconds, black, silence, maxNudgeSeconds,
+                                favorKeepingProgram: favorKeepingProgram);
+                            segments = found;
+                            batchCutoff = isAdaptiveResult
+                                ? batchBaseline.Select(b => b - threshold).ToArray()
+                                : Enumerable.Repeat(threshold, scores.Count).ToArray();
                         }
                         else
                         {
-                            if (isAdaptive)
-                            {
-                                segments = Analyzer.BuildSegmentsAdaptive(scores, interval, manualDip, Analyzer.LocalWindowSeconds, adUnitSeconds, minBreakSeconds);
-                                batchCutoff = batchBaseline.Select(b => b - manualDip).ToArray();
-                            }
-                            else
-                            {
-                                segments = Analyzer.BuildSegments(scores, interval, manualThreshold, adUnitSeconds, minBreakSeconds);
-                                batchCutoff = Enumerable.Repeat(manualThreshold, scores.Count).ToArray();
-                            }
+                            segments = Analyzer.BuildSegmentsAdaptive(scores, interval, manualDip, Analyzer.LocalWindowSeconds, adUnitSeconds, minBreakSeconds);
+                            batchCutoff = batchBaseline.Select(b => b - manualDip).ToArray();
                         }
 
                         if (refineTransitions && black is not null && silence is not null && !hasExpectedLength)
@@ -1025,12 +965,12 @@ public partial class MainWindow : Window
                             segments = Analyzer.RefineBoundariesWithBlackAndSilence(segments, black, silence, maxNudgeSeconds);
                         }
 
-                        // The hasExpectedLength+isAdaptive path above already did its own bridging
-                        // and sustained-absence merge internally, using a fraction it measured
+                        // The hasExpectedLength path above already did its own bridging and
+                        // sustained-absence merge internally, using a fraction it measured
                         // directly against this recording's own signal — redoing it here with a
                         // flat default could only ever loosen that (merging is additive, never
                         // subtractive), silently undoing the caution it just calculated.
-                        if (refineTransitions && black is not null && !(hasExpectedLength && isAdaptive))
+                        if (refineTransitions && black is not null && !hasExpectedLength)
                         {
                             var bridgeBaseline = Analyzer.ComputeLocalBaseline(scores, interval, Analyzer.LocalWindowSeconds);
                             var bridged = favorKeepingProgram

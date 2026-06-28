@@ -12,9 +12,7 @@ public class AppSettings
     public double MaxNudgeSeconds { get; set; } = 6.0;
     public string CutMode { get; set; } = "Exact"; // "Fast", "Hybrid", or "Exact"
     public double HybridToleranceSeconds { get; set; } = 3.0;
-    public string DetectionMode { get; set; } = "Adaptive"; // "Adaptive" or "Absolute"
     public double? ExpectedLengthMinutes { get; set; }
-    public double? ManualThreshold { get; set; }
     public double? ManualDip { get; set; }
     public double MaxPromoSeconds { get; set; } = 90.0;
     public bool FavorKeepingProgram { get; set; } = false;

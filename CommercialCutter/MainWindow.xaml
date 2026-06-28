@@ -244,18 +244,10 @@
                 <TextBox x:Name="ExpectedLengthBox" DockPanel.Dock="Left" Width="60" Text="" VerticalContentAlignment="Center" />
             </DockPanel>
             <TextBlock TextWrapping="Wrap" Foreground="{StaticResource MutedFg}" Margin="0,0,0,8"
-                       Text="A single fixed similarity cutoff assumes the logo-present baseline never drifts across the episode — it often does (different scenes partially defeat the logo mask even with the bug on screen), which can hide a real break whose dip isn't deep in absolute terms. Local adaptive mode classifies each moment relative to a rolling local baseline instead, and is what's been tuned and verified here — stick with it unless you have a specific reason to switch. Absolute threshold is really only worth trying if adaptive mode is clearly misbehaving on a particular recording (e.g. wildly over- or under-detecting) and you want a single fixed cutoff to reason about directly; there's no general guidance for what number to type in there, you'd be eyeballing the similarity chart after a run." />
-            <DockPanel Margin="0,0,0,8" LastChildFill="False">
-                <RadioButton x:Name="AdaptiveModeRadio" DockPanel.Dock="Left" GroupName="DetectionMode" Content="Local adaptive (recommended)" IsChecked="True" Checked="DetectionMode_Changed" />
-                <RadioButton x:Name="AbsoluteModeRadio" DockPanel.Dock="Left" GroupName="DetectionMode" Content="Absolute threshold" Checked="DetectionMode_Changed" />
-            </DockPanel>
+                       Text="A single fixed similarity cutoff assumes the logo-present baseline never drifts across the episode — local adaptive mode classifies each moment relative to a rolling local baseline instead, and is the better default in almost every case. When a target program length is set below, this automatically tries both strategies and keeps whichever one separates real breaks from program more cleanly for this specific recording — no need to pick by hand. Without a target length, it falls back to adaptive mode using the manual dip below." />
             <DockPanel x:Name="AdaptiveModePanel" Margin="0,0,0,8" LastChildFill="False">
                 <TextBlock DockPanel.Dock="Left" Text="Max dip from local baseline (optional — leave blank for the default):" VerticalAlignment="Center" Margin="0,0,8,0" />
                 <TextBox x:Name="AdaptiveDipBox" DockPanel.Dock="Left" Width="60" Text="" VerticalContentAlignment="Center" Margin="0,0,16,0" />
-            </DockPanel>
-            <DockPanel x:Name="AbsoluteModePanel" Margin="0,0,0,8" LastChildFill="False" Visibility="Collapsed">
-                <TextBlock DockPanel.Dock="Left" Text="Manual threshold (optional):" VerticalAlignment="Center" Margin="0,0,8,0" />
-                <TextBox x:Name="ThresholdBox" DockPanel.Dock="Left" Width="60" Text="" VerticalContentAlignment="Center" />
             </DockPanel>
             <TextBlock TextWrapping="Wrap" Foreground="{StaticResource MutedFg}" Margin="0,0,0,8"
                        Text="Commercial breaks are built from 15s/30s ad slots, so detected break lengths are rounded to the nearest ad-unit multiple below — this cleans up noisy boundary detection. Breaks shorter than the minimum are treated as false positives and dropped. Real breaks are almost always 2+ back-to-back spots, so 59s is a reasonable floor — anything shorter is more likely a misdetection than an actual single-spot break." />

@@ -1081,6 +1081,76 @@ public static class Analyzer
         return (finalSegments, chosen);
     }
 
+    // Picks between the local-adaptive (rolling baseline) and flat-absolute-threshold
+    // classification strategies automatically, rather than asking the user to guess which suits
+    // their recording. Adaptive is the better default in almost every case tested so far — it's
+    // why it's been the default for a long time — but its whole premise (a rolling local baseline
+    // reflects "logo present" better than one fixed number) breaks down if that baseline itself
+    // isn't stable, e.g. a recording where ordinary scene brightness swings drag the rolling
+    // value around as much as the bug itself would. There's no way to know which situation a given
+    // recording is in without just trying both and comparing: run each strategy fully (including
+    // its own corroboration/bridging), then measure how cleanly *that strategy's own* resulting
+    // classification separates absence in its commercial segments from its program segments — the
+    // same idea as EstimateAbsenceSignalSeparation, just applied to compare two candidate
+    // classifications against each other instead of measuring one signal in isolation. Whichever
+    // separates more cleanly is, by construction, the one that fits this particular recording.
+    public static (List<Segment> Segments, double Threshold, bool UsedAdaptive) SelectBestThresholdStrategy(
+        List<SampleScore> scores, double intervalSeconds, double targetProgramSeconds,
+        double windowRadiusSeconds = 300.0, double adUnitSeconds = 15.0, double minBreakSeconds = 59.0,
+        List<(double Start, double End)>? blackIntervals = null,
+        List<(double Start, double End)>? silenceIntervals = null,
+        double maxNudgeSeconds = 6.0,
+        bool favorKeepingProgram = false)
+    {
+        var (adaptiveSegments, drop) = FindAdaptiveThresholdForTarget(
+            scores, intervalSeconds, targetProgramSeconds, windowRadiusSeconds, adUnitSeconds, minBreakSeconds,
+            blackIntervals, silenceIntervals, maxNudgeSeconds, favorKeepingProgram: favorKeepingProgram);
+
+        var (absoluteSegments, threshold) = FindThresholdForTarget(
+            scores, intervalSeconds, targetProgramSeconds, adUnitSeconds, minBreakSeconds,
+            blackIntervals, silenceIntervals, maxNudgeSeconds);
+
+        var adaptiveBaseline = ComputeLocalBaseline(scores, intervalSeconds, windowRadiusSeconds);
+        var adaptiveCutoff = adaptiveBaseline.Select(b => b - drop).ToArray();
+        var absoluteCutoff = Enumerable.Repeat(threshold, scores.Count).ToArray();
+
+        var adaptiveSeparation = EstimateAbsenceSignalSeparation(scores, adaptiveCutoff, adaptiveSegments);
+        var absoluteSeparation = EstimateAbsenceSignalSeparation(scores, absoluteCutoff, absoluteSegments);
+
+        // Either measurement can come back NaN (e.g. one strategy found no breaks at all to
+        // compare) — when only one side has a real number, prefer whichever does; when both are
+        // NaN, or neither clearly wins, default to adaptive, the long-validated safer choice.
+        List<Segment> winningSegments;
+        double winningThreshold;
+        bool usedAdaptive;
+        double[] winningCutoff;
+        double winningSeparation;
+        if (double.IsNaN(absoluteSeparation) || (!double.IsNaN(adaptiveSeparation) && adaptiveSeparation >= absoluteSeparation))
+        {
+            (winningSegments, winningThreshold, usedAdaptive, winningCutoff, winningSeparation) = (adaptiveSegments, drop, true, adaptiveCutoff, adaptiveSeparation);
+        }
+        else
+        {
+            (winningSegments, winningThreshold, usedAdaptive, winningCutoff, winningSeparation) = (absoluteSegments, threshold, false, absoluteCutoff, absoluteSeparation);
+        }
+
+        // FindAdaptiveThresholdForTarget already runs sustained-absence detection (with its own
+        // signal-quality-tuned fraction) internally when adaptive wins — applying it again here
+        // would merge in a second, separately-tuned pass on top of an already-finalized result
+        // (confirmed by testing: it visibly degraded results that were already correct). Only the
+        // absolute-threshold path needs it added here, since FindThresholdForTarget never had a
+        // cutoff curve to pair the absence check with before now.
+        if (!usedAdaptive && blackIntervals is not null && silenceIntervals is not null)
+        {
+            var sustainedFraction = double.IsNaN(winningSeparation) ? 0.60 : AdaptiveAbsenceFractionFloor(0.60, FavorProgramSustainedAbsenceFraction, winningSeparation);
+            if (favorKeepingProgram) sustainedFraction = Math.Max(sustainedFraction, FavorProgramSustainedAbsenceFraction);
+            var sustainedAbsenceBreaks = FindSustainedAbsenceBreaks(scores, winningCutoff, intervalSeconds, blackIntervals, silenceIntervals, minAbsentFraction: sustainedFraction);
+            winningSegments = MergeBlackBridgedBreaks(winningSegments, sustainedAbsenceBreaks);
+        }
+
+        return (winningSegments, winningThreshold, usedAdaptive);
+    }
+
     // How well this recording's logo-absence signal separates real breaks from ordinary program,
     // measured directly from it rather than assumed: average absence fraction inside segments
     // already classified (and corroborated) as commercial, minus the same for segments classified

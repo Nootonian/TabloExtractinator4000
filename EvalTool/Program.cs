@@ -61,6 +61,13 @@ if (fixedDropArgIndex >= 0)
     segments = Analyzer.RefineBoundariesWithBlackAndSilence(segments, black, silence);
     Console.WriteLine($"Using fixed drop threshold {drop:F4}");
 }
+else if (args.Contains("--auto-strategy"))
+{
+    bool usedAdaptive;
+    (segments, drop, usedAdaptive) = Analyzer.SelectBestThresholdStrategy(
+        scores, interval, expectedMinutes * 60.0, blackIntervals: black, silenceIntervals: silence);
+    Console.WriteLine($"Auto-selected {(usedAdaptive ? "adaptive" : "absolute")} strategy, threshold {drop:F4}");
+}
 else
 {
     (segments, drop) = Analyzer.FindAdaptiveThresholdForTarget(
