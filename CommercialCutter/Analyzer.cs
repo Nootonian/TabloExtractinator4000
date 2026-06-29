@@ -1194,14 +1194,25 @@ public static class Analyzer
         var absoluteSeparation = EstimateAbsenceSignalSeparation(scores, absoluteCutoff, absoluteSegments);
 
         // Either measurement can come back NaN (e.g. one strategy found no breaks at all to
-        // compare) — when only one side has a real number, prefer whichever does; when both are
-        // NaN, or neither clearly wins, default to adaptive, the long-validated safer choice.
+        // compare) — when only one side has a real number, prefer whichever does. Otherwise,
+        // absolute only wins by a comfortable margin (not just any edge) — confirmed by testing
+        // that the raw separation comparison alone isn't trustworthy enough on its own: an
+        // aggressive flat threshold can fragment a recording into many small misclassified pieces
+        // that happen to land close to the target length by coincidence (errors in both
+        // directions canceling out), which both program-length matching *and* this separation
+        // metric can be fooled by at the same time. Every recording tested so far that genuinely
+        // called for adaptive kept its separation comfortably below this margin regardless, so a
+        // real win for absolute should still clear it easily — this just stops a marginal,
+        // possibly-coincidental edge from overriding the long-validated safer default.
+        const double absoluteStrategyMinMargin = 0.20;
         List<Segment> winningSegments;
         double winningThreshold;
         bool usedAdaptive;
         double[] winningCutoff;
         double winningSeparation;
-        if (double.IsNaN(absoluteSeparation) || (!double.IsNaN(adaptiveSeparation) && adaptiveSeparation >= absoluteSeparation))
+        if (double.IsNaN(absoluteSeparation) ||
+            double.IsNaN(adaptiveSeparation) && absoluteSeparation < absoluteStrategyMinMargin ||
+            !double.IsNaN(adaptiveSeparation) && absoluteSeparation - adaptiveSeparation < absoluteStrategyMinMargin)
         {
             (winningSegments, winningThreshold, usedAdaptive, winningCutoff, winningSeparation) = (adaptiveSegments, drop, true, adaptiveCutoff, adaptiveSeparation);
         }
