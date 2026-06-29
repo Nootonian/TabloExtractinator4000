@@ -893,7 +893,9 @@ public partial class MainWindow : Window
             {
                 manualDip = Analyzer.SafeDefaultDip;
                 hasManualDip = true;
-                Log($"No expected length or manual dip given — using the safe default ({Analyzer.SafeDefaultDip:F2}) since black/silence refinement is on.");
+                Log($"No expected length or manual dip given — using the safe default ({Analyzer.SafeDefaultDip:F2}) since black/silence refinement is on. " +
+                    "Without an expected length, batch skips the auto-strategy selection and per-recording signal-quality tuning entirely — " +
+                    "results will likely be far more conservative (more ads left in) than with one set. Set Expected program length (step 3) for accurate results.");
             }
             else
             {
@@ -980,6 +982,7 @@ public partial class MainWindow : Window
                         var scores = await Task.Run(() => Analyzer.ScoreThumbnails(thumbsDir, config.ReferenceImagePath, interval), ct);
                         List<Segment> segments;
                         double[] batchCutoff;
+                        string strategyLabel;
                         var batchBaseline = Analyzer.ComputeLocalBaseline(scores, interval, Analyzer.LocalWindowSeconds);
                         if (hasExpectedLength)
                         {
@@ -990,11 +993,13 @@ public partial class MainWindow : Window
                             batchCutoff = isAdaptiveResult
                                 ? batchBaseline.Select(b => b - threshold).ToArray()
                                 : Enumerable.Repeat(threshold, scores.Count).ToArray();
+                            strategyLabel = isAdaptiveResult ? $"adaptive (dip {threshold:F3})" : $"absolute (cutoff {threshold:F3})";
                         }
                         else
                         {
                             segments = Analyzer.BuildSegmentsAdaptive(scores, interval, manualDip, Analyzer.LocalWindowSeconds, adUnitSeconds, minBreakSeconds);
                             batchCutoff = batchBaseline.Select(b => b - manualDip).ToArray();
+                            strategyLabel = $"manual dip {manualDip:F3} (no expected length set — skipped auto-strategy and signal-quality tuning)";
                         }
 
                         if (refineTransitions && black is not null && silence is not null && !hasExpectedLength)
@@ -1035,6 +1040,12 @@ public partial class MainWindow : Window
 
                         segments = Analyzer.RemoveDegenerateSegments(segments);
                         segments = Analyzer.ExtendLastSegmentToDuration(segments, duration);
+
+                        var commercialTotal = segments.Where(s => s.IsCommercial).Sum(s => s.DurationSeconds);
+                        var programTotal = segments.Where(s => !s.IsCommercial).Sum(s => s.DurationSeconds);
+                        Log($"{row.RelativePath}: strategy={strategyLabel}, {segments.Count} segment(s), " +
+                            $"removing {TimeSpan.FromSeconds(commercialTotal):hh\\:mm\\:ss} of {TimeSpan.FromSeconds(duration):hh\\:mm\\:ss} " +
+                            $"(keeping {TimeSpan.FromSeconds(programTotal):hh\\:mm\\:ss}).");
 
                         // Batch mode keeps the original filename in place rather than producing a
                         // separate "_clean" copy: cut to a temp file first (ffmpeg is still reading
