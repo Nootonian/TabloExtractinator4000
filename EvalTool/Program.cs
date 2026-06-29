@@ -58,6 +58,19 @@ if (args.Contains("--scene-bridge"))
 
 Console.WriteLine("Scoring thumbnails against reference...");
 var scores = Analyzer.ScoreThumbnails(thumbsDir, config.ReferenceImagePath, interval);
+if (args.Contains("--max-sim"))
+{
+    Console.WriteLine($"Max similarity overall: {scores.Max(s => s.Similarity):F3}");
+    Console.WriteLine($"95th percentile: {scores.Select(s => s.Similarity).OrderBy(x => x).ElementAt((int)(scores.Count * 0.95)):F3}");
+    // Simulates the GUI's "Check Compatibility" sampling at a few candidate sample counts, to
+    // calibrate sampleCount/matchThreshold against real episodes when adding new shows.
+    foreach (var sampleCount in new[] { 8, 40, 60 })
+    {
+        var picked = Enumerable.Range(0, sampleCount).Select(s => scores[(int)(scores.Count * (0.1 + 0.8 * s / (sampleCount - 1)))].Similarity).ToList();
+        Console.WriteLine($"{sampleCount}-sample max: {picked.Max():F3}");
+    }
+    return 0;
+}
 
 List<Segment> segments;
 double drop;

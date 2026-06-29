@@ -781,8 +781,17 @@ public partial class MainWindow : Window
             return;
         }
         var config = ConfigStore.LoadConfig(_configPath);
-        const int sampleCount = 8;
-        const double matchThreshold = 0.85;
+        // Both tuned against real tracked episodes, not guessed: a translucent/low-contrast bug
+        // (the "Story Television" family) never exceeds ~0.85 similarity even at its single best
+        // frame across a whole episode, and only hits that peak in a small fraction of frames —
+        // 8 sparse samples had under even odds of catching it at all (confirmed: a known-good,
+        // already-validated episode's 8-sample max came back 0.79, well under the old 0.85 floor,
+        // purely from which 8 instants got picked). 40 samples plus a 0.65 floor passes every
+        // tracked episode with real margin (worst case 0.819 against the floor) while a genuinely
+        // wrong crop position — no logo there at all — has no equivalent floor to compare against
+        // yet, so this is a starting point, not a fully closed-loop validated bound either way.
+        const int sampleCount = 40;
+        const double matchThreshold = 0.65;
 
         CheckCompatibilityButton.IsEnabled = false;
         StartBatchButton.IsEnabled = false;
