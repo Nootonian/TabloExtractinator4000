@@ -83,7 +83,8 @@ else if (args.Contains("--auto-strategy"))
 {
     bool usedAdaptive;
     (segments, drop, usedAdaptive) = Analyzer.SelectBestThresholdStrategy(
-        scores, interval, expectedMinutes * 60.0, blackIntervals: black, silenceIntervals: silence, sceneChangeTimes: sceneChanges);
+        scores, interval, expectedMinutes * 60.0, blackIntervals: black, silenceIntervals: silence, sceneChangeTimes: sceneChanges,
+        favorKeepingProgram: args.Contains("--favor-program"));
     Console.WriteLine($"Auto-selected {(usedAdaptive ? "adaptive" : "absolute")} strategy, threshold {drop:F4}");
 }
 else
