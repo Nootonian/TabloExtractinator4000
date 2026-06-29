@@ -15,7 +15,7 @@ public class AppSettings
     public double? ExpectedLengthMinutes { get; set; }
     public double? ManualDip { get; set; }
     public double MaxPromoSeconds { get; set; } = 90.0;
-    public bool FavorKeepingProgram { get; set; } = false;
+    public bool FavorKeepingProgram { get; set; } = true;
     public string? LastVideoFolder { get; set; }
     public string? LastBatchFolder { get; set; }
 }
