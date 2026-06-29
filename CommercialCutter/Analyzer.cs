@@ -670,10 +670,15 @@ public static class Analyzer
     // (no competing candidate to out-rank — just genuinely too weak on its own) measured ~20% on
     // one show. 0.35-0.45 was a flat plateau with no regressions on any episode; 0.40 sits in the
     // middle of it. Above ~0.50 it starts rejecting genuine breaks on the noisier shows.
+    //
+    // maxBreakSeconds=360 (was 300): a real ad pod measured 315.6s on one tracked episode (NCIS
+    // Hawai'i - Dies Irae) and got rejected outright by the old 300s cap regardless of how strong
+    // its absence evidence was — confirmed by raising the cap alone and watching that exact break
+    // get picked up. 360s gives headroom past that without it being a meaningfully looser filter.
     public static List<(double Start, double End)> FindBlackBridgedBreaks(
         List<(double Start, double End)> blackIntervals,
         List<SampleScore>? scores = null, double[]? baseline = null,
-        double minBreakSeconds = 25.0, double maxBreakSeconds = 300.0, double isolationToleranceSeconds = 20.0,
+        double minBreakSeconds = 25.0, double maxBreakSeconds = 360.0, double isolationToleranceSeconds = 20.0,
         double minAbsentFraction = 0.40, double softDropMargin = 0.05, int maxSpan = 3)
     {
         // A real bumper sometimes registers as a tight double-flash (two separate blackdetect
@@ -778,7 +783,7 @@ public static class Analyzer
     public static List<(double Start, double End)> FindSceneChangeBridgedBreaks(
         List<(double Start, double End)> blackIntervals, List<double> sceneChangeTimes,
         List<SampleScore>? scores = null, double[]? baseline = null,
-        double minBreakSeconds = 59.0, double maxBreakSeconds = 300.0, double isolationToleranceSeconds = 20.0,
+        double minBreakSeconds = 59.0, double maxBreakSeconds = 360.0, double isolationToleranceSeconds = 20.0,
         double minAbsentFraction = 0.40, double softDropMargin = 0.05)
     {
         var results = new List<(double Start, double End)>();
@@ -1305,7 +1310,7 @@ public static class Analyzer
     public static List<(double Start, double End)> FindSustainedAbsenceBreaks(
         List<SampleScore> scores, double[] cutoff, double intervalSeconds,
         List<(double Start, double End)>? blackIntervals = null, List<(double Start, double End)>? silenceIntervals = null,
-        double minBreakSeconds = 59.0, double maxBreakSeconds = 300.0,
+        double minBreakSeconds = 59.0, double maxBreakSeconds = 360.0,
         double minAbsentFraction = 0.60, double windowSeconds = 30.0)
     {
         var n = scores.Count;
