@@ -52,30 +52,48 @@ public static class Analyzer
     // (what threshold counts as "logo present") happens separately in BuildSegments,
     // so the same scores can be re-classified at different thresholds without re-reading images.
     //
-    // Comparing the whole crop box would let background content swamp the signal: a title
-    // sequence or scene with a much darker/brighter backdrop behind the bug can look
-    // "different" from the reference even though the logo itself is unchanged and still
-    // present, producing false "commercial" classifications. Instead we build a mask of
-    // just the logo's pixels (the ones that stand out from the reference crop's background)
-    // and compare only those, so background variation elsewhere in the box doesn't matter.
+    // Both the reference image and each frame thumbnail are compared at the same size (64×64)
+    // so that pixel-for-pixel comparisons are at the same scale. At zero offset this is
+    // identical to the v1.28 fixed-position approach. The search radius lets the algorithm
+    // tolerate small logo-position drift across seasons or imprecise crop placement.
+    //
+    // Per-frame sliding (always picking the best offset) would introduce false positives:
+    // random commercial content can accidentally match the reference at some off-center offset.
+    // Instead, ScoreThumbnails runs a one-time calibration pass over a sample of frames to
+    // find the single (dx, dy) offset where the logo consistently appears, then uses that
+    // fixed offset for every frame in the episode. Commercial frames can't anchor the
+    // calibration because no offset yields consistently high similarity when the logo is absent.
+    //
+    // EstimateMaxLogoSimilarity (Check Compatibility) keeps the per-frame best-of-all-offsets
+    // approach because it already takes the max across only ~40 samples and benefits from
+    // finding any position that matches, without the sustained false-positive risk of full
+    // episode scoring.
+    private const int ThumbnailSize  = 64; // both reference and frame images are resized to this
+    private const int SearchRadius   =  8; // calibrate / slide within ±8 px at thumbnail scale
+    // ±8px at 64×64 thumbnail scale ≈ ±12px horizontal / ±8px vertical in a typical 93×64
+    // original-video crop — enough for season-to-season logo drift on the same channel.
+
     public static List<SampleScore> ScoreThumbnails(string thumbsDir, string referenceImagePath, double intervalSeconds)
     {
         using var reference = Image.Load<Rgba32>(referenceImagePath);
-        reference.Mutate(x => x.Resize(64, 64));
+        reference.Mutate(x => x.Resize(ThumbnailSize, ThumbnailSize));
 
         var mask = BuildLogoMask(reference);
+        var refPixels = ExtractPixels(reference);
 
         var files = Directory.GetFiles(thumbsDir, "frame_*.jpg")
             .OrderBy(f => f, StringComparer.Ordinal)
             .ToList();
 
+        var (dx, dy) = CalibrateLogoOffset(files, refPixels, mask);
+
         var scores = new List<SampleScore>(files.Count);
         for (int i = 0; i < files.Count; i++)
         {
             using var frame = Image.Load<Rgba32>(files[i]);
-            frame.Mutate(x => x.Resize(64, 64));
+            frame.Mutate(x => x.Resize(ThumbnailSize, ThumbnailSize));
 
-            var similarity = PixelSimilarity(reference, frame, mask);
+            var similarity = SimAtOffset(refPixels, ExtractPixels(frame), mask, dx, dy);
             scores.Add(new SampleScore(i * intervalSeconds, similarity));
         }
 
@@ -92,16 +110,17 @@ public static class Analyzer
     public static double EstimateMaxLogoSimilarity(string referenceImagePath, IEnumerable<string> sampleFramePaths)
     {
         using var reference = Image.Load<Rgba32>(referenceImagePath);
-        reference.Mutate(x => x.Resize(64, 64));
+        reference.Mutate(x => x.Resize(ThumbnailSize, ThumbnailSize));
         var mask = BuildLogoMask(reference);
+        var refPixels = ExtractPixels(reference);
 
         var best = 0.0;
         foreach (var path in sampleFramePaths)
         {
             using var frame = Image.Load<Rgba32>(path);
-            frame.Mutate(x => x.Resize(64, 64));
-            var similarity = PixelSimilarity(reference, frame, mask);
-            if (similarity > best) best = similarity;
+            frame.Mutate(x => x.Resize(ThumbnailSize, ThumbnailSize));
+            var sim = BestSlidingMatch(refPixels, ExtractPixels(frame), mask);
+            if (sim > best) best = sim;
         }
         return best;
     }
@@ -146,62 +165,135 @@ public static class Analyzer
         return mask;
     }
 
-    // Standard deviation of luma over every pixel in the crop (not just the masked ones).
-    // Mean-pixel-distance based similarity over the masked pixels only, normalized to [0,1]
-    // (1 = identical).
-    //
-    // The mask covers pixels that stand out from the reference crop's own average luma — for a
-    // light logo on a dark background, that's just the bright glyph pixels. A frame that's bright
-    // across the whole region (busy ad, QR code, white-background graphic) lands close to those
-    // same bright pixel values purely by coincidence and can score 0.70+ with no real logo present.
-    //
-    // Guard: compute mean luma of the NON-masked (background) pixels in the candidate frame. For a
-    // real logo-on-dark-background frame the background should be genuinely dark (~10-30). For
-    // coincidental false positives the background region will be much brighter (random content,
-    // bright overall commercial). If the background is too bright, there can't be a real dark logo
-    // surround, so return 0 immediately.
-    private static double PixelSimilarity(Image<Rgba32> a, Image<Rgba32> b, bool[] mask)
+    // Similarity of `reference` shifted by (dx, dy) relative to `frame` — both ThumbnailSize×ThumbnailSize.
+    // Only pixels that fall within bounds in both images are compared; the overlap shrinks as |dx|
+    // or |dy| grows. At (dx=0, dy=0) this is identical to the v1.28 fixed-position PixelSimilarity.
+    // Returns 0 if the background (non-masked) pixels in the frame are too bright to host a dark logo.
+    private static double SimAtOffset(Rgba32[] reference, Rgba32[] frame, bool[] mask, int dx, int dy)
     {
-        double sumSqDiff = 0;
-        int maskedCount = 0;
-        double backgroundLumaSum = 0;
-        int backgroundCount = 0;
-        int w = a.Width;
+        const double maxBackgroundLuma = 150.0;
+        int s  = ThumbnailSize;
+        int x0 = Math.Max(0, -dx), x1 = Math.Min(s, s - dx);
+        int y0 = Math.Max(0, -dy), y1 = Math.Min(s, s - dy);
 
-        a.ProcessPixelRows(b, (rowsA, rowsB) =>
+        double sumSqDiff = 0;
+        int maskedCount  = 0;
+        double bgLumaSum = 0;
+        int bgCount      = 0;
+
+        for (int y = y0; y < y1; y++)
         {
-            for (int y = 0; y < rowsA.Height; y++)
+            for (int x = x0; x < x1; x++)
             {
-                var spanA = rowsA.GetRowSpan(y);
-                var spanB = rowsB.GetRowSpan(y);
-                for (int x = 0; x < spanA.Length; x++)
+                var pa = reference[y * s + x];
+                var pb = frame[(y + dy) * s + (x + dx)];
+                if (mask[y * s + x])
                 {
-                    var pa = spanA[x];
-                    var pb = spanB[x];
-                    if (mask[y * w + x])
-                    {
-                        double dr = pa.R - pb.R, dg = pa.G - pb.G, db = pa.B - pb.B;
-                        sumSqDiff += dr * dr + dg * dg + db * db;
-                        maskedCount++;
-                    }
-                    else
-                    {
-                        backgroundLumaSum += 0.299 * pb.R + 0.587 * pb.G + 0.114 * pb.B;
-                        backgroundCount++;
-                    }
+                    double dr = pa.R - pb.R, dg = pa.G - pb.G, db = pa.B - pb.B;
+                    sumSqDiff += dr * dr + dg * dg + db * db;
+                    maskedCount++;
+                }
+                else
+                {
+                    bgLumaSum += 0.299 * pb.R + 0.587 * pb.G + 0.114 * pb.B;
+                    bgCount++;
                 }
             }
-        });
-
-        if (backgroundCount > 0)
-        {
-            const double maxBackgroundLuma = 150.0; // sustained-bright background (white/QR-code ads) can't have a real dark-background logo
-            if (backgroundLumaSum / backgroundCount > maxBackgroundLuma) return 0.0;
         }
 
+        if (bgCount > 0 && bgLumaSum / bgCount > maxBackgroundLuma) return 0.0;
         if (maskedCount == 0) return 1.0;
         var maxSqDiff = maskedCount * 3 * 255.0 * 255.0;
         return 1.0 - Math.Sqrt(sumSqDiff / maxSqDiff);
+    }
+
+    // Tries every (dx, dy) in [−SearchRadius, +SearchRadius]² and returns the highest similarity.
+    // Used only by EstimateMaxLogoSimilarity — per-episode scoring uses a calibrated fixed offset
+    // to avoid false-positive matches from random commercial content at off-center offsets.
+    private static double BestSlidingMatch(Rgba32[] reference, Rgba32[] frame, bool[] mask)
+    {
+        double best = 0.0;
+        for (int dy = -SearchRadius; dy <= SearchRadius; dy++)
+        for (int dx = -SearchRadius; dx <= SearchRadius; dx++)
+        {
+            var sim = SimAtOffset(reference, frame, mask, dx, dy);
+            if (sim > best) best = sim;
+        }
+        return best;
+    }
+
+    // Determines the (dx, dy) offset at which the logo consistently appears within the crop,
+    // by summing SimAtOffset across a uniform sample of frames from the middle of the recording.
+    //
+    // Program frames show the logo at a stable position → that offset accumulates high similarity.
+    // Commercial frames have random content → no single offset dominates across many samples.
+    // The offset with the highest cumulative score is therefore a robust estimator of where the
+    // logo really is, even when the recording is ~40% commercials.
+    //
+    // Only deviates from (0, 0) if the winner is meaningfully better — preserving v1.28 behavior
+    // for well-aligned crops and episodes where the logo doesn't appear in the crop at all.
+    private static (int dx, int dy) CalibrateLogoOffset(List<string> files, Rgba32[] refPixels, bool[] mask)
+    {
+        int diameter = 2 * SearchRadius + 1; // 17 — positions from -SearchRadius to +SearchRadius
+        var cumSim   = new double[diameter * diameter];
+
+        int start  = files.Count / 10;
+        int end    = files.Count * 9 / 10;
+        int stride = Math.Max(1, (end - start) / 40);
+        int n      = 0;
+
+        for (int i = start; i < end; i += stride)
+        {
+            Rgba32[] framePixels;
+            using (var frame = Image.Load<Rgba32>(files[i]))
+            {
+                frame.Mutate(x => x.Resize(ThumbnailSize, ThumbnailSize));
+                framePixels = ExtractPixels(frame);
+            }
+
+            for (int dy = -SearchRadius; dy <= SearchRadius; dy++)
+            for (int dx = -SearchRadius; dx <= SearchRadius; dx++)
+                cumSim[(dy + SearchRadius) * diameter + (dx + SearchRadius)] +=
+                    SimAtOffset(refPixels, framePixels, mask, dx, dy);
+
+            n++;
+        }
+
+        if (n == 0) return (0, 0);
+
+        int bestIdx   = 0;
+        int centerIdx = SearchRadius * diameter + SearchRadius; // (dx=0, dy=0)
+        for (int i = 1; i < cumSim.Length; i++)
+            if (cumSim[i] > cumSim[bestIdx]) bestIdx = i;
+
+        // Only accept a non-zero offset if it is convincingly better — at least 0.05 per sample
+        // above (0,0). Without this guard a slightly-off-center position could "win" due to
+        // incidental low similarity values in commercial frames at (0,0) combined with the
+        // background luma check sometimes returning 0 for borderline program frames.
+        if (cumSim[bestIdx] < cumSim[centerIdx] + n * 0.05) return (0, 0);
+
+        int bestDy = bestIdx / diameter - SearchRadius;
+        int bestDx = bestIdx % diameter - SearchRadius;
+        return (bestDx, bestDy);
+    }
+
+    // Extracts all pixels into a flat row-major array for random-access indexing
+    // (ImageSharp's row-span API requires sequential row iteration; this lets us access
+    // arbitrary (x, y) positions cheaply during sliding-window template matching).
+    private static Rgba32[] ExtractPixels(Image<Rgba32> img)
+    {
+        var pixels = new Rgba32[img.Width * img.Height];
+        int w = img.Width;
+        img.ProcessPixelRows(rows =>
+        {
+            for (int y = 0; y < rows.Height; y++)
+            {
+                var span = rows.GetRowSpan(y);
+                for (int x = 0; x < span.Length; x++)
+                    pixels[y * w + x] = span[x];
+            }
+        });
+        return pixels;
     }
 
     // Classifies each sample against a single global `threshold`, debounces the resulting
