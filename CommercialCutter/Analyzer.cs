@@ -146,12 +146,26 @@ public static class Analyzer
         return mask;
     }
 
+    // Standard deviation of luma over every pixel in the crop (not just the masked ones).
     // Mean-pixel-distance based similarity over the masked pixels only, normalized to [0,1]
     // (1 = identical).
+    //
+    // The mask covers pixels that stand out from the reference crop's own average luma — for a
+    // light logo on a dark background, that's just the bright glyph pixels. A frame that's bright
+    // across the whole region (busy ad, QR code, white-background graphic) lands close to those
+    // same bright pixel values purely by coincidence and can score 0.70+ with no real logo present.
+    //
+    // Guard: compute mean luma of the NON-masked (background) pixels in the candidate frame. For a
+    // real logo-on-dark-background frame the background should be genuinely dark (~10-30). For
+    // coincidental false positives the background region will be much brighter (random content,
+    // bright overall commercial). If the background is too bright, there can't be a real dark logo
+    // surround, so return 0 immediately.
     private static double PixelSimilarity(Image<Rgba32> a, Image<Rgba32> b, bool[] mask)
     {
         double sumSqDiff = 0;
         int maskedCount = 0;
+        double backgroundLumaSum = 0;
+        int backgroundCount = 0;
         int w = a.Width;
 
         a.ProcessPixelRows(b, (rowsA, rowsB) =>
@@ -162,15 +176,28 @@ public static class Analyzer
                 var spanB = rowsB.GetRowSpan(y);
                 for (int x = 0; x < spanA.Length; x++)
                 {
-                    if (!mask[y * w + x]) continue;
                     var pa = spanA[x];
                     var pb = spanB[x];
-                    double dr = pa.R - pb.R, dg = pa.G - pb.G, db = pa.B - pb.B;
-                    sumSqDiff += dr * dr + dg * dg + db * db;
-                    maskedCount++;
+                    if (mask[y * w + x])
+                    {
+                        double dr = pa.R - pb.R, dg = pa.G - pb.G, db = pa.B - pb.B;
+                        sumSqDiff += dr * dr + dg * dg + db * db;
+                        maskedCount++;
+                    }
+                    else
+                    {
+                        backgroundLumaSum += 0.299 * pb.R + 0.587 * pb.G + 0.114 * pb.B;
+                        backgroundCount++;
+                    }
                 }
             }
         });
+
+        if (backgroundCount > 0)
+        {
+            const double maxBackgroundLuma = 150.0; // sustained-bright background (white/QR-code ads) can't have a real dark-background logo
+            if (backgroundLumaSum / backgroundCount > maxBackgroundLuma) return 0.0;
+        }
 
         if (maskedCount == 0) return 1.0;
         var maxSqDiff = maskedCount * 3 * 255.0 * 255.0;
