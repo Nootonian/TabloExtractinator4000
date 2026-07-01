@@ -1457,6 +1457,23 @@ public static class Analyzer
         // real win for absolute should still clear it easily — this just stops a marginal,
         // possibly-coincidental edge from overriding the long-validated safer default.
         const double absoluteStrategyMinMargin = 0.20;
+
+        // The separation metric above measures a candidate against its OWN classification, so
+        // it can't tell "genuinely clean signal" from "confidently wrong": a flat absolute cutoff
+        // sitting inside a noisy patch (e.g. a dim/dramatic scene where logo similarity
+        // legitimately drops) will carve that patch into many small commercial/program slivers,
+        // and by construction each "commercial" sliver measures low similarity while each
+        // "program" sliver measures high — self-consistent and confidently wrong at the same time
+        // (confirmed on a real episode: absolute mode fragmented ~10 minutes of one dim scene into
+        // six alternating slivers, each comfortably clearing the separation margin, while adaptive
+        // mode's baseline-relative cutoff tracked the dip and kept it as one continuous segment).
+        // A flat cutoff producing far more commercial segments than the adaptive baseline is
+        // exactly the shape of that failure, independent of what the separation score claims.
+        const double fragmentationMaxRatio = 1.5;
+        var adaptiveBreakCount = adaptiveSegments.Count(s => s.IsCommercial);
+        var absoluteBreakCount = absoluteSegments.Count(s => s.IsCommercial);
+        var absoluteFragmented = adaptiveBreakCount > 0 && absoluteBreakCount > adaptiveBreakCount * fragmentationMaxRatio;
+
         List<Segment> winningSegments;
         double winningThreshold;
         bool usedAdaptive;
@@ -1464,7 +1481,8 @@ public static class Analyzer
         double winningSeparation;
         if (double.IsNaN(absoluteSeparation) ||
             double.IsNaN(adaptiveSeparation) && absoluteSeparation < absoluteStrategyMinMargin ||
-            !double.IsNaN(adaptiveSeparation) && absoluteSeparation - adaptiveSeparation < absoluteStrategyMinMargin)
+            !double.IsNaN(adaptiveSeparation) && absoluteSeparation - adaptiveSeparation < absoluteStrategyMinMargin ||
+            absoluteFragmented)
         {
             (winningSegments, winningThreshold, usedAdaptive, winningCutoff, winningSeparation) = (adaptiveSegments, drop, true, adaptiveCutoff, adaptiveSeparation);
         }

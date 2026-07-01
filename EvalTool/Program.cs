@@ -173,6 +173,21 @@ var groundTruth = isCutFormat
 var result = Eval.Score(segments, groundTruth, duration);
 Eval.PrintReport(result, segments, groundTruth);
 
+var dumpScoresIdx = Array.IndexOf(args, "--dump-scores");
+if (dumpScoresIdx >= 0)
+{
+    var dsStart = double.Parse(args[dumpScoresIdx + 1], CultureInfo.InvariantCulture);
+    var dsEnd = double.Parse(args[dumpScoresIdx + 2], CultureInfo.InvariantCulture);
+    var dsBaseline = Analyzer.ComputeLocalBaseline(scores, interval, Analyzer.LocalWindowSeconds);
+    var dsCutoff = 0.655; // matches auto-selected absolute threshold for this run; adjust if different
+    for (int i = 0; i < scores.Count; i++)
+    {
+        if (scores[i].TimeSeconds < dsStart || scores[i].TimeSeconds > dsEnd) continue;
+        Console.WriteLine($"{TimeSpan.FromSeconds(scores[i].TimeSeconds):hh\\:mm\\:ss}  sim={scores[i].Similarity:F3}  baseline={dsBaseline[i]:F3}  {(scores[i].Similarity < dsCutoff ? "ABSENT" : "")}");
+    }
+    return 0;
+}
+
 if (args.Contains("--absence-stats"))
 {
     var baseline = Analyzer.ComputeLocalBaseline(scores, interval, Analyzer.LocalWindowSeconds);
