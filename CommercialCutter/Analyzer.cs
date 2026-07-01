@@ -1353,12 +1353,25 @@ public static class Analyzer
             safeSegments = ValidateBreaksAgainstBumpers(safeSegments, blackIntervals, silenceIntervals);
             safeSegments = RefineBoundariesWithBlackAndSilence(safeSegments, blackIntervals, silenceIntervals, maxNudgeSeconds);
             safeSegments = MergeBlackBridgedBreaks(safeSegments, bridgedBreaks);
-            var safeProgramTotal = safeSegments.Where(s => !s.IsCommercial).Sum(s => s.DurationSeconds);
-            if (Math.Abs(safeProgramTotal - targetProgramSeconds) <= Math.Max(180.0, targetProgramSeconds * 0.1))
-                return (safeSegments, SafeDefaultDip);
-
             var safeCutoff = baseline.Select(b => b - SafeDefaultDip).ToArray();
             signalSeparation = EstimateAbsenceSignalSeparation(scores, safeCutoff, safeSegments);
+
+            // A length match this close usually means the safe default nailed every break — but
+            // it can also mean a *missed* break (its duration absorbed into an adjacent one by
+            // baseline drift) happened to land close to target by coincidence, canceling out
+            // against some other small error elsewhere. EstimateAbsenceSignalSeparation is exactly
+            // the tool for telling these apart (confirmed on a real episode: a ~3-minute break sat
+            // squarely between two black-frame bumpers the cache had already recorded, yet safe-
+            // default's own bridging fraction wasn't tuned aggressively enough for this recording's
+            // depressed local baseline to pick it up — the length still came out plausible only
+            // because that miss happened to offset other small errors elsewhere). NaN means no
+            // breaks exist to measure separation from at all, which is a fine reason to trust the
+            // length match; a low but *measured* separation is the dangerous case this guards.
+            const double minTrustedSeparation = 0.10;
+            var safeProgramTotal = safeSegments.Where(s => !s.IsCommercial).Sum(s => s.DurationSeconds);
+            var lengthMatches = Math.Abs(safeProgramTotal - targetProgramSeconds) <= Math.Max(180.0, targetProgramSeconds * 0.1);
+            if (lengthMatches && (double.IsNaN(signalSeparation) || signalSeparation >= minTrustedSeparation))
+                return (safeSegments, SafeDefaultDip);
         }
 
         for (int i = 0; i <= gridSteps; i++)

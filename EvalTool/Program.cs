@@ -179,12 +179,22 @@ if (dumpScoresIdx >= 0)
     var dsStart = double.Parse(args[dumpScoresIdx + 1], CultureInfo.InvariantCulture);
     var dsEnd = double.Parse(args[dumpScoresIdx + 2], CultureInfo.InvariantCulture);
     var dsBaseline = Analyzer.ComputeLocalBaseline(scores, interval, Analyzer.LocalWindowSeconds);
-    var dsCutoff = 0.655; // matches auto-selected absolute threshold for this run; adjust if different
+    // Third arg is the adaptive dip to subtract from the local baseline (matches whatever
+    // auto-strategy actually picked, so ABSENT reflects the real per-sample cutoff used in the
+    // run being diagnosed); omit it to fall back to a flat 0.655 (matches an absolute-mode run).
+    var dsDipIdx = dumpScoresIdx + 3;
+    double? dsDip = dsDipIdx < args.Length && double.TryParse(args[dsDipIdx], NumberStyles.Float, CultureInfo.InvariantCulture, out var parsedDip) ? parsedDip : null;
+    int absentCount = 0, total = 0;
     for (int i = 0; i < scores.Count; i++)
     {
         if (scores[i].TimeSeconds < dsStart || scores[i].TimeSeconds > dsEnd) continue;
-        Console.WriteLine($"{TimeSpan.FromSeconds(scores[i].TimeSeconds):hh\\:mm\\:ss}  sim={scores[i].Similarity:F3}  baseline={dsBaseline[i]:F3}  {(scores[i].Similarity < dsCutoff ? "ABSENT" : "")}");
+        var dsCutoff = dsDip.HasValue ? dsBaseline[i] - dsDip.Value : 0.655;
+        var absent = scores[i].Similarity < dsCutoff;
+        if (absent) absentCount++;
+        total++;
+        Console.WriteLine($"{TimeSpan.FromSeconds(scores[i].TimeSeconds):hh\\:mm\\:ss}  sim={scores[i].Similarity:F3}  baseline={dsBaseline[i]:F3}  cutoff={dsCutoff:F3}  {(absent ? "ABSENT" : "")}");
     }
+    Console.WriteLine($"Absence fraction: {absentCount}/{total} = {(total > 0 ? (double)absentCount / total : 0):P1}");
     return 0;
 }
 
