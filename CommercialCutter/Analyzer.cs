@@ -526,8 +526,12 @@ public static class Analyzer
                          ?? FindChainedDip(silenceIntervals, boundary, boundarySearchSeconds / 2.0, intoCommercial, a.StartSeconds, b.EndSeconds);
             if (chosen is null) continue;
 
+            var clampMin = a.StartSeconds + 0.1;
+            var clampMax = b.EndSeconds - 0.1;
+            if (clampMin >= clampMax) continue; // a or b is too short (near-degenerate) to safely nudge
+
             var newBoundary = intoCommercial ? chosen.Value.End : chosen.Value.Start;
-            newBoundary = Math.Clamp(newBoundary, a.StartSeconds + 0.1, b.EndSeconds - 0.1);
+            newBoundary = Math.Clamp(newBoundary, clampMin, clampMax);
 
             result[i] = new Segment(a.StartSeconds, newBoundary, a.IsCommercial);
             result[i + 1] = new Segment(newBoundary, b.EndSeconds, b.IsCommercial);
