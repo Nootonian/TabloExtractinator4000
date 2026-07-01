@@ -265,13 +265,19 @@ public partial class MainWindow : Window
                 return;
             }
 
+            // Use wherever the user actually scrubbed to inside the dialog, not the timestamp
+            // the dialog merely opened with — otherwise the reference crop is captured from a
+            // different frame than the one the box was drawn on, and reopening the video shows
+            // the stale pre-scrub value instead of what was actually used.
+            var actualSampleAt = window.SelectedSeconds;
             var crop = window.Result;
             var referencePath = Path.Combine(_workDir!, "reference_logo.jpg");
-            await Cataloger.CatalogReferenceCropAsync(_videoPath, sampleAt, crop, referencePath);
+            await Cataloger.CatalogReferenceCropAsync(_videoPath, actualSampleAt, crop, referencePath);
 
             var (w, h) = await Ffmpeg.GetFrameSizeAsync(_videoPath);
-            ConfigStore.SaveConfig(_configPath, new CutterConfig(crop, referencePath, w, h, sampleAt));
+            ConfigStore.SaveConfig(_configPath, new CutterConfig(crop, referencePath, w, h, actualSampleAt));
 
+            SampleAtBox.Text = actualSampleAt.ToString("F0", CultureInfo.InvariantCulture);
             BoxInfoText.Text = $"Box saved: x={crop.X} y={crop.Y} w={crop.Width} h={crop.Height}";
             Log("Logo box saved.");
             AnalyzeButton.IsEnabled = true;

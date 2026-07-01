@@ -21,6 +21,11 @@ public partial class BoxSelectWindow : Window
 
     public CropRect? Result { get; private set; }
 
+    // The user can scrub to a different frame than the one initially passed in before drawing
+    // the box (e.g. to dodge a bad frame) — the caller needs the frame that was actually used,
+    // not the timestamp it opened with, or "Sample at" reverts to the pre-scrub value on save.
+    public double SelectedSeconds => _currentSeconds;
+
     public BoxSelectWindow(string videoPath, string initialFramePath, double initialSeconds, double durationSeconds)
     {
         InitializeComponent();
