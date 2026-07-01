@@ -176,6 +176,10 @@ public partial class MainWindow : Window
         };
         if (dlg.ShowDialog(this) != true) return;
 
+        // Remember whatever the user already typed before picking this file — Browse shouldn't
+        // clobber it just because a fresh default/saved value is about to be computed below.
+        var userTypedSampleAt = SampleAtBox.Text;
+
         _videoPath = dlg.FileName;
         VideoPathBox.Text = _videoPath;
         VideoInfoText.Text = "Probing duration...";
@@ -202,7 +206,9 @@ public partial class MainWindow : Window
                                  $"Working folder: {_workDir}";
 
             // Reopening a video that already has a saved box: show the timestamp it was drawn
-            // at last time, not a fresh 25%-of-duration guess.
+            // at last time, not a fresh 25%-of-duration guess. But if the user already had
+            // something typed into Sample At before browsing, that's a deliberate choice — leave
+            // it alone rather than silently discarding it for a saved/default value.
             double? savedSampleAt = null;
             if (File.Exists(_configPath))
             {
@@ -219,7 +225,9 @@ public partial class MainWindow : Window
             {
                 BoxInfoText.Text = "";
             }
-            SampleAtBox.Text = (savedSampleAt ?? _durationSeconds * 0.25).ToString("F0", CultureInfo.InvariantCulture);
+            SampleAtBox.Text = string.IsNullOrWhiteSpace(userTypedSampleAt)
+                ? (savedSampleAt ?? _durationSeconds * 0.25).ToString("F0", CultureInfo.InvariantCulture)
+                : userTypedSampleAt;
             SampleAtBox.IsEnabled = true;
             SelectBoxButton.IsEnabled = true;
             // A box drawn in an earlier session means analysis can run immediately — no need to
