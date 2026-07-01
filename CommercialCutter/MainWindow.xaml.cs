@@ -467,15 +467,16 @@ public partial class MainWindow : Window
                 if (hasExpectedLength)
                 {
                     Log($"Trying both local-adaptive and absolute-threshold strategies for ~{expectedMinutes:F0} min of program, will keep whichever fits this recording better...");
-                    var (found, threshold, isAdaptiveResult, passedLengthCheck, keptSeconds, usedFallback) = Analyzer.SelectBestThresholdStrategyValidated(
+                    var (found, threshold, isAdaptiveResult, passedValidation, keptSeconds, usedFallback) = Analyzer.SelectBestThresholdStrategyValidated(
                         scores, interval, expectedMinutes * 60.0, Analyzer.LocalWindowSeconds, adUnitSeconds, minBreakSeconds, black, silence, maxNudgeSeconds,
                         favorKeepingProgram: favorKeepingProgram, sceneChangeTimes: sceneChanges);
                     segments = found;
                     if (usedFallback)
-                        Log($"Primary strategy undershot the target badly enough to be untrustworthy — fell back to the other strategy, which kept {TimeSpan.FromSeconds(keptSeconds):hh\\:mm\\:ss}.");
-                    if (!passedLengthCheck)
-                        Log($"WARNING: kept program ({TimeSpan.FromSeconds(keptSeconds):hh\\:mm\\:ss}) undershoots the {expectedMinutes:F0}-minute target by more than " +
-                            $"{Analyzer.DefaultMaxUnderrunFraction:P0} even after trying both strategies — this recording's logo signal may not be reliable. Review the segments below closely before cutting.");
+                        Log($"Primary strategy failed length/fragmentation validation — fell back to the other strategy, which kept {TimeSpan.FromSeconds(keptSeconds):hh\\:mm\\:ss}.");
+                    if (!passedValidation)
+                        Log($"WARNING: kept program ({TimeSpan.FromSeconds(keptSeconds):hh\\:mm\\:ss}) is more than {Analyzer.DefaultMaxUnderrunFraction:P0} short of the " +
+                            $"{expectedMinutes:F0}-minute target, or too fragmented ({segments.Count(s => s.IsCommercial)} breaks vs. a {Analyzer.DefaultMaxReasonableBreakCount}-break sanity cap), " +
+                            "even after trying both strategies — this recording's logo signal may not be reliable. Review the segments below closely before cutting.");
                     if (isAdaptiveResult)
                     {
                         usedThresholdLabel = $"local baseline − {threshold:F3}";
@@ -1030,16 +1031,16 @@ public partial class MainWindow : Window
                         var batchBaseline = Analyzer.ComputeLocalBaseline(scores, interval, Analyzer.LocalWindowSeconds);
                         if (hasExpectedLength)
                         {
-                            var (found, threshold, isAdaptiveResult, passedLengthCheck, keptSeconds, usedFallback) = Analyzer.SelectBestThresholdStrategyValidated(
+                            var (found, threshold, isAdaptiveResult, passedValidation, keptSeconds, usedFallback) = Analyzer.SelectBestThresholdStrategyValidated(
                                 scores, interval, expectedMinutes * 60.0, Analyzer.LocalWindowSeconds, adUnitSeconds, minBreakSeconds, black, silence, maxNudgeSeconds,
                                 favorKeepingProgram: favorKeepingProgram, sceneChangeTimes: sceneChanges);
-                            if (!passedLengthCheck)
+                            if (!passedValidation)
                                 throw new InvalidOperationException(
-                                    $"kept program ({TimeSpan.FromSeconds(keptSeconds):hh\\:mm\\:ss}) undershoots the {expectedMinutes:F0}-minute " +
-                                    $"target by more than {Analyzer.DefaultMaxUnderrunFraction:P0} even after trying both strategies — logo signal " +
-                                    "likely unreliable for this recording; needs manual review, not left unattended.");
+                                    $"kept program ({TimeSpan.FromSeconds(keptSeconds):hh\\:mm\\:ss}) is more than {Analyzer.DefaultMaxUnderrunFraction:P0} short of the " +
+                                    $"{expectedMinutes:F0}-minute target, or too fragmented (vs. a {Analyzer.DefaultMaxReasonableBreakCount}-break sanity cap), even after trying " +
+                                    "both strategies — logo signal likely unreliable for this recording; needs manual review, not left unattended.");
                             if (usedFallback)
-                                Log($"{row.RelativePath}: primary strategy undershot the target badly enough to be untrustworthy — fell back to the other strategy.");
+                                Log($"{row.RelativePath}: primary strategy failed length/fragmentation validation — fell back to the other strategy.");
                             segments = found;
                             batchCutoff = isAdaptiveResult
                                 ? batchBaseline.Select(b => b - threshold).ToArray()

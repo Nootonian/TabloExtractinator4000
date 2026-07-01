@@ -94,15 +94,16 @@ if (fixedDropArgIndex >= 0)
 }
 else if (args.Contains("--auto-strategy"))
 {
-    var (autoSegments, autoThreshold, usedAdaptive, passedLengthCheck, keptSeconds, usedFallback) = Analyzer.SelectBestThresholdStrategyValidated(
+    var (autoSegments, autoThreshold, usedAdaptive, passedValidation, keptSeconds, usedFallback) = Analyzer.SelectBestThresholdStrategyValidated(
         scores, interval, expectedMinutes * 60.0, blackIntervals: black, silenceIntervals: silence, sceneChangeTimes: sceneChanges,
         favorKeepingProgram: args.Contains("--favor-program"));
     segments = autoSegments;
     drop = autoThreshold;
     Console.WriteLine($"Auto-selected {(usedAdaptive ? "adaptive" : "absolute")} strategy, threshold {drop:F4}" + (usedFallback ? " (fallback from other strategy)" : ""));
-    Console.WriteLine(passedLengthCheck
-        ? $"Length check: PASSED (kept {TimeSpan.FromSeconds(keptSeconds):hh\\:mm\\:ss})"
-        : $"Length check: FAILED — kept only {TimeSpan.FromSeconds(keptSeconds):hh\\:mm\\:ss}, undershoots target by more than {Analyzer.DefaultMaxUnderrunFraction:P0} even after trying both strategies");
+    var autoBreakCount = autoSegments.Count(s => s.IsCommercial);
+    Console.WriteLine(passedValidation
+        ? $"Validation: PASSED (kept {TimeSpan.FromSeconds(keptSeconds):hh\\:mm\\:ss}, {autoBreakCount} break(s))"
+        : $"Validation: FAILED — kept {TimeSpan.FromSeconds(keptSeconds):hh\\:mm\\:ss} ({autoBreakCount} break(s)); undershoots target by more than {Analyzer.DefaultMaxUnderrunFraction:P0} or exceeds the {Analyzer.DefaultMaxReasonableBreakCount}-break sanity cap, even after trying both strategies");
 }
 else
 {

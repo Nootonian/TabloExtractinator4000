@@ -1452,21 +1452,36 @@ public static class Analyzer
     // A batch run with no one watching has to be able to tell "I cut this episode" from "I
     // mangled this episode" on its own — silently handing back a recording that's 5-10+ minutes
     // shorter than expected is worse than not finishing at all, because nothing else in the
-    // pipeline flags that as wrong. This wraps strategy selection with exactly that check: if the
-    // winning candidate's kept program length undershoots the target by more than
-    // maxUnderrunFraction, that's treated as a sign the winning strategy actually got it wrong
-    // (not just "close enough is impossible for this recording") — try the *other* fully-
-    // finished candidate (both are always computed all the way through here, not just the
-    // winner, specifically so this fallback has something real to fall back to) before giving up.
-    // If neither clears the bar, PassedLengthCheck comes back false and the caller must not
-    // proceed to cut — this is exactly the failure mode a hands-off batch run can't self-correct
-    // past (confirmed on a real recording: adaptive mode produced 19 fragmented segments and kept
-    // 38 of an expected 43 minutes, driven by a logo-similarity signal that was pure noise for
-    // that specific episode — no strategy choice fixes a signal that bad, so failing loudly and
-    // leaving the file untouched is the only safe outcome).
+    // pipeline flags that as wrong. This wraps strategy selection with two independent checks —
+    // kept length vs. target (below), and break count (DefaultMaxReasonableBreakCount, below that)
+    // — either one failing means the winning candidate is suspect (not just "close enough is
+    // impossible for this recording"): try the *other* fully-finished candidate (both are always
+    // computed all the way through here, not just the winner, specifically so this fallback has
+    // something real to fall back to) before giving up. If neither clears both bars,
+    // PassedValidation comes back false and the caller must not proceed to cut — this is exactly
+    // the failure mode a hands-off batch run can't self-correct past (confirmed on a real
+    // recording: adaptive mode produced 19 fragmented segments and kept 38 of an expected 43
+    // minutes, driven by a logo-similarity signal that was pure noise for that specific episode —
+    // no strategy choice fixes a signal that bad, so failing loudly and leaving the file untouched
+    // is the only safe outcome).
     public const double DefaultMaxUnderrunFraction = 0.10;
 
-    public static (List<Segment> Segments, double Threshold, bool UsedAdaptive, bool PassedLengthCheck, double KeptSeconds, bool UsedFallbackStrategy)
+    // The length check above can be fooled the same way EstimateAbsenceSignalSeparation already
+    // warns it can: a signal noisy enough to misclassify large stretches in *both* directions can
+    // land close to the target length by coincidence even though the segmentation itself is
+    // garbage (confirmed on a real episode: adaptive mode's own separation measured 0.331, squarely
+    // inside the 0.28-0.55 range every clean-signal episode in the tracked regression set measured
+    // for its own winning candidate — indistinguishable by that metric alone — while 40% of the
+    // episode was actually misclassified against ground truth, because roughly as much got wrongly
+    // cut as wrongly kept). Break count is an independent tell that doesn't rely on the same self-
+    // referential absence measurement at all: every clean-signal episode tracked so far tops out
+    // at 6 real commercial breaks in its winning candidate, while both confirmed-bad episodes
+    // landed at 9 and 10 — a wide, clearly separated gap. This won't catch every possible failure
+    // shape, but it catches the specific one the length check alone missed, using evidence the
+    // length check can't see.
+    public const int DefaultMaxReasonableBreakCount = 8;
+
+    public static (List<Segment> Segments, double Threshold, bool UsedAdaptive, bool PassedValidation, double KeptSeconds, bool UsedFallbackStrategy)
         SelectBestThresholdStrategyValidated(
         List<SampleScore> scores, double intervalSeconds, double targetProgramSeconds,
         double windowRadiusSeconds = 300.0, double adUnitSeconds = 15.0, double minBreakSeconds = 59.0,
@@ -1475,7 +1490,8 @@ public static class Analyzer
         double maxNudgeSeconds = 6.0,
         bool favorKeepingProgram = false,
         List<double>? sceneChangeTimes = null,
-        double maxUnderrunFraction = DefaultMaxUnderrunFraction)
+        double maxUnderrunFraction = DefaultMaxUnderrunFraction,
+        int maxReasonableBreakCount = DefaultMaxReasonableBreakCount)
     {
         var (adaptiveSegments, drop) = FindAdaptiveThresholdForTarget(
             scores, intervalSeconds, targetProgramSeconds, windowRadiusSeconds, adUnitSeconds, minBreakSeconds,
@@ -1551,24 +1567,26 @@ public static class Analyzer
 
         double KeptSeconds(List<Segment> segs) => segs.Where(s => !s.IsCommercial).Sum(s => s.DurationSeconds);
         var minAcceptableSeconds = targetProgramSeconds * (1.0 - maxUnderrunFraction);
+        bool IsAcceptable(List<Segment> segs, double kept) =>
+            kept >= minAcceptableSeconds && segs.Count(s => s.IsCommercial) <= maxReasonableBreakCount;
 
         var (primarySegments, primaryThreshold) = primaryIsAdaptive ? (adaptiveSegments, drop) : (absoluteSegments, threshold);
         var primaryKept = KeptSeconds(primarySegments);
-        if (primaryKept >= minAcceptableSeconds)
+        if (IsAcceptable(primarySegments, primaryKept))
             return (primarySegments, primaryThreshold, primaryIsAdaptive, true, primaryKept, false);
 
-        // Primary undershot badly enough to be suspect — see whether the strategy it didn't pick
-        // would have avoided the same failure. This is a real, fully-finished alternative (see
-        // above), not a partial one, so this comparison is fair.
+        // Primary failed one of the checks badly enough to be suspect — see whether the strategy
+        // it didn't pick would have avoided the same failure. This is a real, fully-finished
+        // alternative (see above), not a partial one, so this comparison is fair.
         var (fallbackSegments, fallbackThreshold) = primaryIsAdaptive ? (absoluteSegments, threshold) : (adaptiveSegments, drop);
         var fallbackKept = KeptSeconds(fallbackSegments);
-        if (fallbackKept >= minAcceptableSeconds)
+        if (IsAcceptable(fallbackSegments, fallbackKept))
             return (fallbackSegments, fallbackThreshold, !primaryIsAdaptive, true, fallbackKept, true);
 
-        // Neither candidate reaches an acceptable length — this isn't a strategy-choice problem,
-        // it's a sign the underlying logo-absence signal itself can't be trusted for this
-        // recording. Return the primary result anyway (so a caller that wants to inspect it can),
-        // but PassedLengthCheck=false is the signal that it must not be used to cut.
+        // Neither candidate reaches an acceptable length and break count — this isn't a strategy-
+        // choice problem, it's a sign the underlying logo-absence signal itself can't be trusted
+        // for this recording. Return the primary result anyway (so a caller that wants to inspect
+        // it can), but PassedValidation=false is the signal that it must not be used to cut.
         return (primarySegments, primaryThreshold, primaryIsAdaptive, false, primaryKept, false);
     }
 
