@@ -110,11 +110,39 @@ public static class Ffmpeg
         return (proc.ExitCode, stderr.ToString());
     }
 
+    // Decode-only analysis passes (blackdetect/silencedetect/scene-change) never touch NVENC —
+    // that's an encoder, and these write no output. But they still decode the entire file in
+    // software by default even when an NVIDIA GPU is sitting idle, since -hwaccel cuda has to be
+    // requested explicitly. Wraps RunFfmpegWithProgressAsync with that flag prepended, and if the
+    // GPU decode path fails outright (a capability probe can't fully predict every codec/profile
+    // combination a recording might use — e.g. an oddball chroma format NVDEC won't touch),
+    // transparently retries once in plain software decode rather than failing the whole analysis.
+    public static async Task<(int ExitCode, string StdErr)> RunFfmpegDecodeWithProgressAsync(
+        IEnumerable<string> args, double expectedDurationSeconds, bool useHardwareDecode,
+        IProgress<double>? progress = null, CancellationToken ct = default)
+    {
+        if (useHardwareDecode)
+        {
+            try
+            {
+                return await RunFfmpegWithProgressAsync(
+                    new[] { "-hwaccel", "cuda" }.Concat(args), expectedDurationSeconds, progress, ct);
+            }
+            catch (InvalidOperationException)
+            {
+                // Fall through to a plain software-decode retry below.
+            }
+        }
+        return await RunFfmpegWithProgressAsync(args, expectedDurationSeconds, progress, ct);
+    }
+
     // Runs blackdetect (video) and silencedetect (audio) in a single decode pass and parses
     // the resulting intervals from stderr. This decodes the entire file (no output is written),
-    // so it costs roughly one playthrough — there's no way around that with ffmpeg's filters.
+    // so it costs roughly one playthrough — there's no way around that with ffmpeg's filters,
+    // but the decode itself can be offloaded to the GPU (see useHardwareDecode).
     public static async Task<(List<(double Start, double End)> Black, List<(double Start, double End)> Silence)>
-        DetectBlackAndSilenceAsync(string videoPath, double durationSeconds, IProgress<double>? progress = null, CancellationToken ct = default)
+        DetectBlackAndSilenceAsync(string videoPath, double durationSeconds, IProgress<double>? progress = null,
+        CancellationToken ct = default, bool useHardwareDecode = false)
     {
         // d=1.0 (minimum duration) on silencedetect matters a lot: at 0.3s it flags ordinary
         // dialogue pauses and dramatic beats constantly, which then falsely "corroborate" breaks
@@ -129,7 +157,7 @@ public static class Ffmpeg
             "-f", "null", "-",
         };
 
-        var (_, stderr) = await RunFfmpegWithProgressAsync(args, durationSeconds, progress, ct);
+        var (_, stderr) = await RunFfmpegDecodeWithProgressAsync(args, durationSeconds, useHardwareDecode, progress, ct);
 
         var black = new List<(double Start, double End)>();
         foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(
@@ -162,7 +190,7 @@ public static class Ffmpeg
     // an unbracketed gap to actually use it for (see FindSceneChangeBridgedBreaks).
     public static async Task<List<double>> DetectSceneChangesAsync(
         string videoPath, double durationSeconds, double threshold = 0.3,
-        IProgress<double>? progress = null, CancellationToken ct = default)
+        IProgress<double>? progress = null, CancellationToken ct = default, bool useHardwareDecode = false)
     {
         var args = new[]
         {
@@ -171,7 +199,7 @@ public static class Ffmpeg
             "-f", "null", "-",
         };
 
-        var (_, stderr) = await RunFfmpegWithProgressAsync(args, durationSeconds, progress, ct);
+        var (_, stderr) = await RunFfmpegDecodeWithProgressAsync(args, durationSeconds, useHardwareDecode, progress, ct);
 
         return System.Text.RegularExpressions.Regex.Matches(stderr, @"pts_time:(?<t>[\d.]+)")
             .Select(m => double.Parse(m.Groups["t"].Value, System.Globalization.CultureInfo.InvariantCulture))
@@ -186,6 +214,25 @@ public static class Ffmpeg
         {
             var (code, stdout, _) = await RunFfmpegAsync(new[] { "-hide_banner", "-encoders" }, ct);
             return code == 0 && stdout.Contains("hevc_nvenc", StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    // Checks whether this ffmpeg build can hand decode off to the GPU via NVIDIA's CUVID/NVDEC
+    // path. This is the analysis-side counterpart to IsNvencAvailableAsync — separate because a
+    // build can list one without the other (unusual, but the two are genuinely different
+    // capabilities), and because this only reports whether the *feature* exists, not whether
+    // every codec/profile a given recording uses is supported by it — that's why the actual
+    // decode calls still retry in software on failure rather than trusting this alone.
+    public static async Task<bool> IsCudaDecodeAvailableAsync(CancellationToken ct = default)
+    {
+        try
+        {
+            var (code, stdout, _) = await RunFfmpegAsync(new[] { "-hide_banner", "-hwaccels" }, ct);
+            return code == 0 && stdout.Contains("cuda", StringComparison.OrdinalIgnoreCase);
         }
         catch
         {

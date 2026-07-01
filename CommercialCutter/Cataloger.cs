@@ -12,7 +12,8 @@ public static class Cataloger
     // so frame index N corresponds to timestamp (N-1) * intervalSeconds.
     public static async Task CatalogAsync(
         string videoPath, CropRect crop, string outDir, double intervalSeconds,
-        double? sourceDurationSeconds = null, IProgress<double>? progress = null, CancellationToken ct = default)
+        double? sourceDurationSeconds = null, IProgress<double>? progress = null, CancellationToken ct = default,
+        bool useHardwareDecode = false)
     {
         Directory.CreateDirectory(outDir);
         foreach (var f in Directory.GetFiles(outDir, "frame_*.jpg")) File.Delete(f);
@@ -31,7 +32,7 @@ public static class Cataloger
 
         // Progress is measured against *source* playback time (ffmpeg's out_time_us advances
         // at source rate here, not output-frame count), so pass the source duration.
-        await Ffmpeg.RunFfmpegWithProgressAsync(args, sourceDurationSeconds ?? 0, progress, ct);
+        await Ffmpeg.RunFfmpegDecodeWithProgressAsync(args, sourceDurationSeconds ?? 0, useHardwareDecode, progress, ct);
     }
 
     // Extracts a single cropped frame to use as the "logo present" reference image for `analyze`.
