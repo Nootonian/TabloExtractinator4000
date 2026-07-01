@@ -1443,11 +1443,45 @@ public static class Analyzer
         bool favorKeepingProgram = false,
         List<double>? sceneChangeTimes = null)
     {
+        var full = SelectBestThresholdStrategyValidated(
+            scores, intervalSeconds, targetProgramSeconds, windowRadiusSeconds, adUnitSeconds, minBreakSeconds,
+            blackIntervals, silenceIntervals, maxNudgeSeconds, favorKeepingProgram, sceneChangeTimes);
+        return (full.Segments, full.Threshold, full.UsedAdaptive);
+    }
+
+    // A batch run with no one watching has to be able to tell "I cut this episode" from "I
+    // mangled this episode" on its own — silently handing back a recording that's 5-10+ minutes
+    // shorter than expected is worse than not finishing at all, because nothing else in the
+    // pipeline flags that as wrong. This wraps strategy selection with exactly that check: if the
+    // winning candidate's kept program length undershoots the target by more than
+    // maxUnderrunFraction, that's treated as a sign the winning strategy actually got it wrong
+    // (not just "close enough is impossible for this recording") — try the *other* fully-
+    // finished candidate (both are always computed all the way through here, not just the
+    // winner, specifically so this fallback has something real to fall back to) before giving up.
+    // If neither clears the bar, PassedLengthCheck comes back false and the caller must not
+    // proceed to cut — this is exactly the failure mode a hands-off batch run can't self-correct
+    // past (confirmed on a real recording: adaptive mode produced 19 fragmented segments and kept
+    // 38 of an expected 43 minutes, driven by a logo-similarity signal that was pure noise for
+    // that specific episode — no strategy choice fixes a signal that bad, so failing loudly and
+    // leaving the file untouched is the only safe outcome).
+    public const double DefaultMaxUnderrunFraction = 0.10;
+
+    public static (List<Segment> Segments, double Threshold, bool UsedAdaptive, bool PassedLengthCheck, double KeptSeconds, bool UsedFallbackStrategy)
+        SelectBestThresholdStrategyValidated(
+        List<SampleScore> scores, double intervalSeconds, double targetProgramSeconds,
+        double windowRadiusSeconds = 300.0, double adUnitSeconds = 15.0, double minBreakSeconds = 59.0,
+        List<(double Start, double End)>? blackIntervals = null,
+        List<(double Start, double End)>? silenceIntervals = null,
+        double maxNudgeSeconds = 6.0,
+        bool favorKeepingProgram = false,
+        List<double>? sceneChangeTimes = null,
+        double maxUnderrunFraction = DefaultMaxUnderrunFraction)
+    {
         var (adaptiveSegments, drop) = FindAdaptiveThresholdForTarget(
             scores, intervalSeconds, targetProgramSeconds, windowRadiusSeconds, adUnitSeconds, minBreakSeconds,
             blackIntervals, silenceIntervals, maxNudgeSeconds, favorKeepingProgram: favorKeepingProgram, sceneChangeTimes: sceneChangeTimes);
 
-        var (absoluteSegments, threshold) = FindThresholdForTarget(
+        var (absoluteSegmentsRaw, threshold) = FindThresholdForTarget(
             scores, intervalSeconds, targetProgramSeconds, adUnitSeconds, minBreakSeconds,
             blackIntervals, silenceIntervals, maxNudgeSeconds);
 
@@ -1456,6 +1490,21 @@ public static class Analyzer
         var absoluteCutoff = Enumerable.Repeat(threshold, scores.Count).ToArray();
 
         var adaptiveSeparation = EstimateAbsenceSignalSeparation(scores, adaptiveCutoff, adaptiveSegments);
+        var absoluteSeparationRaw = EstimateAbsenceSignalSeparation(scores, absoluteCutoff, absoluteSegmentsRaw);
+
+        // FindAdaptiveThresholdForTarget already runs sustained-absence detection (with its own
+        // signal-quality-tuned fraction) internally — applying it again here would merge in a
+        // second, separately-tuned pass on top of an already-finalized result (confirmed by
+        // testing: it visibly degraded results that were already correct). Only the absolute-
+        // threshold candidate needs the tail merge added here, since FindThresholdForTarget never
+        // had a cutoff curve to pair the absence check with before now. Always finished in full
+        // (not just when it wins) so a length-check fallback has a genuinely complete candidate
+        // to fall back to, not a half-finished one that would look worse than it really is.
+        var absoluteSegments = ApplyAbsoluteTailMerges(
+            absoluteSegmentsRaw, scores, intervalSeconds, windowRadiusSeconds, absoluteCutoff,
+            blackIntervals, silenceIntervals, sceneChangeTimes, favorKeepingProgram, absoluteSeparationRaw);
+        // Re-measure separation against the fully-merged result — the raw pre-merge separation
+        // above only exists to compute the fraction floors the merge itself needs.
         var absoluteSeparation = EstimateAbsenceSignalSeparation(scores, absoluteCutoff, absoluteSegments);
 
         // Either measurement can come back NaN (e.g. one strategy found no breaks at all to
@@ -1487,47 +1536,64 @@ public static class Analyzer
         var absoluteBreakCount = absoluteSegments.Count(s => s.IsCommercial);
         var absoluteFragmented = adaptiveBreakCount > 0 && absoluteBreakCount > adaptiveBreakCount * fragmentationMaxRatio;
 
-        List<Segment> winningSegments;
-        double winningThreshold;
-        bool usedAdaptive;
-        double[] winningCutoff;
-        double winningSeparation;
+        bool primaryIsAdaptive;
         if (double.IsNaN(absoluteSeparation) ||
             double.IsNaN(adaptiveSeparation) && absoluteSeparation < absoluteStrategyMinMargin ||
             !double.IsNaN(adaptiveSeparation) && absoluteSeparation - adaptiveSeparation < absoluteStrategyMinMargin ||
             absoluteFragmented)
         {
-            (winningSegments, winningThreshold, usedAdaptive, winningCutoff, winningSeparation) = (adaptiveSegments, drop, true, adaptiveCutoff, adaptiveSeparation);
+            primaryIsAdaptive = true;
         }
         else
         {
-            (winningSegments, winningThreshold, usedAdaptive, winningCutoff, winningSeparation) = (absoluteSegments, threshold, false, absoluteCutoff, absoluteSeparation);
+            primaryIsAdaptive = false;
         }
 
-        // FindAdaptiveThresholdForTarget already runs sustained-absence detection (with its own
-        // signal-quality-tuned fraction) internally when adaptive wins — applying it again here
-        // would merge in a second, separately-tuned pass on top of an already-finalized result
-        // (confirmed by testing: it visibly degraded results that were already correct). Only the
-        // absolute-threshold path needs it added here, since FindThresholdForTarget never had a
-        // cutoff curve to pair the absence check with before now.
-        if (!usedAdaptive && blackIntervals is not null && silenceIntervals is not null)
+        double KeptSeconds(List<Segment> segs) => segs.Where(s => !s.IsCommercial).Sum(s => s.DurationSeconds);
+        var minAcceptableSeconds = targetProgramSeconds * (1.0 - maxUnderrunFraction);
+
+        var (primarySegments, primaryThreshold) = primaryIsAdaptive ? (adaptiveSegments, drop) : (absoluteSegments, threshold);
+        var primaryKept = KeptSeconds(primarySegments);
+        if (primaryKept >= minAcceptableSeconds)
+            return (primarySegments, primaryThreshold, primaryIsAdaptive, true, primaryKept, false);
+
+        // Primary undershot badly enough to be suspect — see whether the strategy it didn't pick
+        // would have avoided the same failure. This is a real, fully-finished alternative (see
+        // above), not a partial one, so this comparison is fair.
+        var (fallbackSegments, fallbackThreshold) = primaryIsAdaptive ? (absoluteSegments, threshold) : (adaptiveSegments, drop);
+        var fallbackKept = KeptSeconds(fallbackSegments);
+        if (fallbackKept >= minAcceptableSeconds)
+            return (fallbackSegments, fallbackThreshold, !primaryIsAdaptive, true, fallbackKept, true);
+
+        // Neither candidate reaches an acceptable length — this isn't a strategy-choice problem,
+        // it's a sign the underlying logo-absence signal itself can't be trusted for this
+        // recording. Return the primary result anyway (so a caller that wants to inspect it can),
+        // but PassedLengthCheck=false is the signal that it must not be used to cut.
+        return (primarySegments, primaryThreshold, primaryIsAdaptive, false, primaryKept, false);
+    }
+
+    private static List<Segment> ApplyAbsoluteTailMerges(
+        List<Segment> segments, List<SampleScore> scores, double intervalSeconds, double windowRadiusSeconds,
+        double[] cutoff, List<(double Start, double End)>? blackIntervals, List<(double Start, double End)>? silenceIntervals,
+        List<double>? sceneChangeTimes, bool favorKeepingProgram, double signalSeparation)
+    {
+        if (blackIntervals is null || silenceIntervals is null) return segments;
+
+        var sustainedFraction = double.IsNaN(signalSeparation) ? 0.60 : AdaptiveAbsenceFractionFloor(0.60, FavorProgramSustainedAbsenceFraction, signalSeparation);
+        if (favorKeepingProgram) sustainedFraction = Math.Max(sustainedFraction, FavorProgramSustainedAbsenceFraction);
+        var sustainedAbsenceBreaks = FindSustainedAbsenceBreaks(scores, cutoff, intervalSeconds, blackIntervals, silenceIntervals, minAbsentFraction: sustainedFraction);
+        segments = MergeBlackBridgedBreaks(segments, sustainedAbsenceBreaks);
+
+        if (sceneChangeTimes is not null)
         {
-            var sustainedFraction = double.IsNaN(winningSeparation) ? 0.60 : AdaptiveAbsenceFractionFloor(0.60, FavorProgramSustainedAbsenceFraction, winningSeparation);
-            if (favorKeepingProgram) sustainedFraction = Math.Max(sustainedFraction, FavorProgramSustainedAbsenceFraction);
-            var sustainedAbsenceBreaks = FindSustainedAbsenceBreaks(scores, winningCutoff, intervalSeconds, blackIntervals, silenceIntervals, minAbsentFraction: sustainedFraction);
-            winningSegments = MergeBlackBridgedBreaks(winningSegments, sustainedAbsenceBreaks);
-
-            if (sceneChangeTimes is not null)
-            {
-                var bridgeFraction = double.IsNaN(winningSeparation) ? 0.40 : AdaptiveAbsenceFractionFloor(0.40, FavorProgramAbsentFraction, winningSeparation);
-                if (favorKeepingProgram) bridgeFraction = Math.Max(bridgeFraction, FavorProgramAbsentFraction);
-                var absoluteBaseline = ComputeLocalBaseline(scores, intervalSeconds, windowRadiusSeconds);
-                var sceneBridgedBreaks = FindSceneChangeBridgedBreaks(blackIntervals, sceneChangeTimes, scores, absoluteBaseline, minAbsentFraction: bridgeFraction);
-                winningSegments = MergeBlackBridgedBreaks(winningSegments, sceneBridgedBreaks);
-            }
+            var bridgeFraction = double.IsNaN(signalSeparation) ? 0.40 : AdaptiveAbsenceFractionFloor(0.40, FavorProgramAbsentFraction, signalSeparation);
+            if (favorKeepingProgram) bridgeFraction = Math.Max(bridgeFraction, FavorProgramAbsentFraction);
+            var baseline = ComputeLocalBaseline(scores, intervalSeconds, windowRadiusSeconds);
+            var sceneBridgedBreaks = FindSceneChangeBridgedBreaks(blackIntervals, sceneChangeTimes, scores, baseline, minAbsentFraction: bridgeFraction);
+            segments = MergeBlackBridgedBreaks(segments, sceneBridgedBreaks);
         }
 
-        return (winningSegments, winningThreshold, usedAdaptive);
+        return segments;
     }
 
     // How well this recording's logo-absence signal separates real breaks from ordinary program,
