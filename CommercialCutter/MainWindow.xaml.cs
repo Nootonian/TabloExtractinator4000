@@ -28,6 +28,7 @@ public partial class MainWindow : Window
     private string? _segmentsPath;
     private double  _durationSeconds;
     private bool    _nvencAvailable;
+    private bool    _cudaDecodeAvailable;
     private CancellationTokenSource? _cts;
 
     public ObservableCollection<SegmentRow> Segments { get; } = new();
@@ -236,9 +237,11 @@ public partial class MainWindow : Window
             Log($"Loaded {Path.GetFileName(_videoPath)} ({_durationSeconds:F0}s).");
 
             _nvencAvailable = await Ffmpeg.IsNvencAvailableAsync();
-            NvencInfoText.Text = _nvencAvailable
-                ? "GPU encode: NVENC available"
-                : "GPU encode: NVENC not found — falling back to libx264 (slower)";
+            _cudaDecodeAvailable = await Ffmpeg.IsCudaDecodeAvailableAsync();
+            NvencInfoText.Text =
+                (_nvencAvailable ? "GPU encode: NVENC available" : "GPU encode: NVENC not found — falling back to libx264 (slower)") +
+                "   " +
+                (_cudaDecodeAvailable ? "GPU decode: CUDA (offloads analysis passes off the CPU)" : "GPU decode: CUDA not found — analysis passes run in software");
         }
         catch (Exception ex)
         {
@@ -441,7 +444,7 @@ public partial class MainWindow : Window
 
                 AnalyzeInfoText.Text = "Cataloging thumbnails... this can take a while for long recordings.";
                 Log("Extracting logo-region thumbnails...");
-                await Cataloger.CatalogAsync(_videoPath, config.Crop, _thumbsDir, interval, _durationSeconds, progress, ct);
+                await Cataloger.CatalogAsync(_videoPath, config.Crop, _thumbsDir, interval, _durationSeconds, progress, ct, _cudaDecodeAvailable);
 
                 Log("Scoring thumbnails against reference...");
                 var scores = await Task.Run(() => Analyzer.ScoreThumbnails(_thumbsDir, config.ReferenceImagePath, interval), ct);
@@ -451,13 +454,13 @@ public partial class MainWindow : Window
                 if (refineTransitions || trimEdgePromos)
                 {
                     Log("Scanning for black/silent transitions (full decode pass)...");
-                    (black, silence) = await Ffmpeg.DetectBlackAndSilenceAsync(_videoPath, _durationSeconds, progress, ct);
+                    (black, silence) = await Ffmpeg.DetectBlackAndSilenceAsync(_videoPath, _durationSeconds, progress, ct, _cudaDecodeAvailable);
                     Log($"Found {black.Count} black dip(s), {silence.Count} silent dip(s).");
                 }
                 if (refineTransitions)
                 {
                     Log("Scanning for scene cuts (second full decode pass)...");
-                    sceneChanges = await Ffmpeg.DetectSceneChangesAsync(_videoPath, _durationSeconds, progress: progress, ct: ct);
+                    sceneChanges = await Ffmpeg.DetectSceneChangesAsync(_videoPath, _durationSeconds, progress: progress, ct: ct, useHardwareDecode: _cudaDecodeAvailable);
                     Log($"Found {sceneChanges.Count} scene cut(s).");
                 }
 
@@ -1008,19 +1011,19 @@ public partial class MainWindow : Window
                         var duration = await Ffmpeg.GetDurationSecondsAsync(row.FullPath, ct);
                         var workDir   = LocalPaths.GetWorkDir(row.FullPath);
                         var thumbsDir = Path.Combine(workDir, "thumbs");
-                        await Cataloger.CatalogAsync(row.FullPath, config.Crop, thumbsDir, interval, duration, progress, ct);
+                        await Cataloger.CatalogAsync(row.FullPath, config.Crop, thumbsDir, interval, duration, progress, ct, _cudaDecodeAvailable);
 
                         List<(double Start, double End)>? black = null, silence = null;
                         List<double>? sceneChanges = null;
                         if (refineTransitions || trimEdgePromos)
                         {
                             row.Status = "Scanning transitions";
-                            (black, silence) = await Ffmpeg.DetectBlackAndSilenceAsync(row.FullPath, duration, progress, ct);
+                            (black, silence) = await Ffmpeg.DetectBlackAndSilenceAsync(row.FullPath, duration, progress, ct, _cudaDecodeAvailable);
                         }
                         if (refineTransitions)
                         {
                             row.Status = "Scanning scene cuts";
-                            sceneChanges = await Ffmpeg.DetectSceneChangesAsync(row.FullPath, duration, progress: progress, ct: ct);
+                            sceneChanges = await Ffmpeg.DetectSceneChangesAsync(row.FullPath, duration, progress: progress, ct: ct, useHardwareDecode: _cudaDecodeAvailable);
                         }
 
                         row.Status = "Analyzing";

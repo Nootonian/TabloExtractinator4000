@@ -139,8 +139,9 @@ public static class Program
         var thumbsDir = a[2];
         var interval = a.Length > 3 ? double.Parse(a[3], CultureInfo.InvariantCulture) : 1.0;
 
-        Console.WriteLine("Cataloging thumbnails...");
-        await Cataloger.CatalogAsync(video, config.Crop, thumbsDir, interval);
+        var useCudaDecode = await Ffmpeg.IsCudaDecodeAvailableAsync();
+        Console.WriteLine(useCudaDecode ? "Cataloging thumbnails (CUDA decode)..." : "Cataloging thumbnails...");
+        await Cataloger.CatalogAsync(video, config.Crop, thumbsDir, interval, useHardwareDecode: useCudaDecode);
         Console.WriteLine($"Done. Thumbnails in {thumbsDir}");
         return 0;
     }
@@ -169,7 +170,8 @@ public static class Program
         {
             Console.WriteLine("Scanning for black/silent transitions (full decode pass)...");
             var duration = await Ffmpeg.GetDurationSecondsAsync(refineVideoPath);
-            var (black, silence) = await Ffmpeg.DetectBlackAndSilenceAsync(refineVideoPath, duration);
+            var useCudaDecode = await Ffmpeg.IsCudaDecodeAvailableAsync();
+            var (black, silence) = await Ffmpeg.DetectBlackAndSilenceAsync(refineVideoPath, duration, useHardwareDecode: useCudaDecode);
             segments = Analyzer.ValidateBreaksAgainstBumpers(segments, black, silence);
             segments = Analyzer.RefineBoundariesWithBlackAndSilence(segments, black, silence, maxNudgeSeconds);
             var bridgeBaseline = Analyzer.ComputeLocalBaseline(scores, interval, 300.0);
@@ -256,7 +258,8 @@ public static class Program
         else
         {
             Console.WriteLine("Scanning black/silence (full decode pass — will be cached for next time)...");
-            (black, silence) = await Ffmpeg.DetectBlackAndSilenceAsync(video, duration);
+            var useCudaDecode = await Ffmpeg.IsCudaDecodeAvailableAsync();
+            (black, silence) = await Ffmpeg.DetectBlackAndSilenceAsync(video, duration, useHardwareDecode: useCudaDecode);
             var toSave = new CachedBlackSilence
             {
                 Black = black.Select(b => new[] { b.Start, b.End }).ToArray(),
