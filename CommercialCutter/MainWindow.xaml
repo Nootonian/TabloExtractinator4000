@@ -357,7 +357,17 @@
             <DataGrid x:Name="BatchGrid" Height="180" AutoGenerateColumns="False" CanUserAddRows="False"
                       Margin="0,0,0,8">
                 <DataGrid.Columns>
-                    <DataGridCheckBoxColumn Header="Include" Binding="{Binding Included}" Width="60" />
+                    <DataGridTemplateColumn Header="Include" Width="60">
+                        <DataGridTemplateColumn.CellTemplate>
+                            <DataTemplate>
+                                <Border Background="Transparent" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                                        MouseLeftButtonUp="BatchIncludeCell_MouseLeftButtonUp">
+                                    <CheckBox IsChecked="{Binding Included, Mode=OneWay}" IsHitTestVisible="False"
+                                              HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                </Border>
+                            </DataTemplate>
+                        </DataGridTemplateColumn.CellTemplate>
+                    </DataGridTemplateColumn>
                     <DataGridTextColumn Header="File" Binding="{Binding RelativePath}" Width="*" IsReadOnly="True" />
                     <DataGridTextColumn Header="Status" Binding="{Binding Status}" Width="280" IsReadOnly="True" />
                 </DataGrid.Columns>

@@ -9,6 +9,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using Microsoft.Win32;
@@ -782,6 +783,16 @@ public partial class MainWindow : Window
     // the full catalog+analyze+cut pipeline, since it's a few single-frame extracts instead of a
     // full decode pass. Anything that doesn't look like a match gets unticked, not removed, so
     // it's easy to double check or re-include by hand.
+    // The DataGridCheckBoxColumn's actual checkbox glyph is a small target inside the cell;
+    // this lets a click anywhere in the cell toggle it, same as clicking a label next to a
+    // normal checkbox would.
+    private void BatchIncludeCell_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+    {
+        if (((FrameworkElement)sender).DataContext is BatchFileRow row)
+            row.Included = !row.Included;
+        e.Handled = true;
+    }
+
     private async void CheckCompatibility_Click(object sender, RoutedEventArgs e)
     {
         if (_configPath is null || !File.Exists(_configPath))
@@ -813,6 +824,11 @@ public partial class MainWindow : Window
                 {
                     ct.ThrowIfCancellationRequested();
                     i++;
+                    if (!row.Included)
+                    {
+                        row.Status = "Skipped (unticked)";
+                        continue;
+                    }
                     BatchInfoText.Text = $"Checking compatibility {i} of {BatchFiles.Count}: {row.RelativePath}";
                     row.Status = "Checking";
 
