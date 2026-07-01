@@ -156,6 +156,12 @@ if (args.Contains("--trim-promo"))
     segments = Analyzer.TrimLeadingTrailingPromo(segments, black, silence, 90.0, duration);
     Console.WriteLine($"Trim-promo: {segments.Count(s => s.IsCommercial) - beforeCount} segment(s) added/changed");
 }
+if (args.Contains("--scene-density") && sceneChanges is not null)
+{
+    var beforeCount = segments.Count(s => s.IsCommercial);
+    segments = Analyzer.RemoveHighDensityProgramSegments(segments, sceneChanges);
+    Console.WriteLine($"Scene-density: {segments.Count(s => s.IsCommercial) - beforeCount} high-density segment(s) flipped to commercial");
+}
 segments = Analyzer.RemoveDegenerateSegments(segments);
 segments = Analyzer.ExtendLastSegmentToDuration(segments, duration);
 Console.WriteLine();

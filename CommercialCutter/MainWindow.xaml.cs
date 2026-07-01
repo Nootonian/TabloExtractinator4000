@@ -548,6 +548,15 @@ public partial class MainWindow : Window
                         Log("Trimmed a leading/trailing network promo using black/silence dips.");
                 }
 
+                if (sceneChanges is not null)
+                {
+                    var beforeCommercialSec = segments.Where(s => s.IsCommercial).Sum(s => s.DurationSeconds);
+                    segments = Analyzer.RemoveHighDensityProgramSegments(segments, sceneChanges);
+                    var gained = segments.Where(s => s.IsCommercial).Sum(s => s.DurationSeconds) - beforeCommercialSec;
+                    if (gained > 0.5)
+                        Log($"Scene-density check reclassified {gained:F0}s of high-density program as commercial (rapid-cut promos with bug up).");
+                }
+
                 segments = Analyzer.RemoveDegenerateSegments(segments);
                 segments = Analyzer.ExtendLastSegmentToDuration(segments, _durationSeconds);
                 ConfigStore.SaveSegments(_segmentsPath, segments);
@@ -1037,6 +1046,15 @@ public partial class MainWindow : Window
 
                         if (trimEdgePromos && black is not null && silence is not null)
                             segments = Analyzer.TrimLeadingTrailingPromo(segments, black, silence, maxPromoSeconds, duration);
+
+                        if (sceneChanges is not null)
+                        {
+                            var beforeCommercialSec = segments.Where(s => s.IsCommercial).Sum(s => s.DurationSeconds);
+                            segments = Analyzer.RemoveHighDensityProgramSegments(segments, sceneChanges);
+                            var gained = segments.Where(s => s.IsCommercial).Sum(s => s.DurationSeconds) - beforeCommercialSec;
+                            if (gained > 0.5)
+                                Log($"{row.RelativePath}: scene-density check reclassified {gained:F0}s as commercial (rapid-cut promo with bug up).");
+                        }
 
                         segments = Analyzer.RemoveDegenerateSegments(segments);
                         segments = Analyzer.ExtendLastSegmentToDuration(segments, duration);

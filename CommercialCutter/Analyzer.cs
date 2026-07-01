@@ -684,6 +684,130 @@ public static class Analyzer
         return result;
     }
 
+    // A network promo airing at the tail end of a commercial break often has the station bug
+    // present — the logo is legitimately up — but its content is rapid-fire cuts that are
+    // utterly unlike a normal drama scene. Scene-change density (changes per second) lets us
+    // catch these without disturbing genuine program content: real drama rarely exceeds
+    // 0.15 sc/s even in action sequences, while a promotional montage typically runs
+    // 0.4 sc/s or higher.
+    //
+    // Two shapes are handled:
+    //
+    //  (a) Isolated: a short program segment (≤ maxDurationSeconds) sandwiched between
+    //      commercials on at least one side → flip the whole thing to commercial.
+    //
+    //  (b) Lead-in: the first few seconds of a longer post-commercial program segment are
+    //      high-density (measured over a maxLeadInSeconds probe window) → find the first
+    //      scene-change gap ≥ gapSeconds inside that window and trim the segment's start
+    //      to that point, extending the preceding commercial to cover the promo.
+    //
+    // Case (b) is what catches a promo whose logo comes back up inside a commercial break
+    // (so the logo detector places the break end at the promo start rather than after it).
+    // The gap heuristic works because a real program act sustains for several seconds after
+    // resuming, whereas a promo clip ends with a flash-cut that is immediately followed by
+    // the black/silence bumper separating it from the episode proper.
+    public static List<Segment> RemoveHighDensityProgramSegments(
+        List<Segment> segments,
+        List<double> sceneChangeTimes,
+        double maxDurationSeconds = 45.0,
+        double maxLeadInSeconds = 20.0,
+        double minChangesPerSecond = 0.30,
+        double gapSeconds = 4.0)
+    {
+        if (segments.Count == 0) return segments;
+
+        var result = new List<Segment>(segments);
+
+        // Pass (a): flip entire short segments that are adjacent to a commercial and
+        // are uniformly high-density throughout.
+        bool anyFlipped;
+        do
+        {
+            anyFlipped = false;
+            for (int i = 0; i < result.Count; i++)
+            {
+                var seg = result[i];
+                if (seg.IsCommercial) continue;
+                if (seg.DurationSeconds > maxDurationSeconds) continue;
+
+                bool adjacentToCommercial = (i > 0 && result[i - 1].IsCommercial)
+                                         || (i < result.Count - 1 && result[i + 1].IsCommercial);
+                if (!adjacentToCommercial) continue;
+
+                var changes = sceneChangeTimes.Count(t => t >= seg.StartSeconds && t <= seg.EndSeconds);
+                var density = changes / seg.DurationSeconds;
+                if (density < minChangesPerSecond) continue;
+
+                result[i] = new Segment(seg.StartSeconds, seg.EndSeconds, true);
+                anyFlipped = true;
+            }
+
+            if (anyFlipped)
+                result = MergeAdjacentSameType(result);
+        } while (anyFlipped);
+
+        // Pass (b): trim high-density lead-ins off post-commercial program segments.
+        // These are promos that have the logo up but are rapid-cut, causing the break-end
+        // boundary to land at the promo start rather than at the program's true start.
+        for (int i = 1; i < result.Count; i++)
+        {
+            var seg = result[i];
+            if (seg.IsCommercial) continue;
+            if (!result[i - 1].IsCommercial) continue; // only applies right after a commercial
+
+            var probeEnd = seg.StartSeconds + Math.Min(maxLeadInSeconds, seg.DurationSeconds * 0.5);
+            var probeChanges = sceneChangeTimes.Where(t => t >= seg.StartSeconds && t < probeEnd).OrderBy(t => t).ToList();
+            if (probeChanges.Count == 0) continue;
+            var probeDuration = probeEnd - seg.StartSeconds;
+            var density = probeChanges.Count / probeDuration;
+            if (density < minChangesPerSecond) continue;
+
+            // Find the first gap >= gapSeconds that begins inside the probe window.
+            // We check the gap between each probe change and the NEXT scene change in the
+            // full list — this lets us see a gap whose far end lies beyond probeEnd, which
+            // is the common case when the promo cluster ends right near the window boundary.
+            var sortedAll = sceneChangeTimes.OrderBy(t => t).ToList();
+            double splitPoint = -1;
+            foreach (var change in probeChanges)
+            {
+                var nextIdx = sortedAll.BinarySearch(change);
+                if (nextIdx < 0) nextIdx = ~nextIdx;
+                else nextIdx++; // advance past the current change
+                double nextChange = nextIdx < sortedAll.Count ? sortedAll[nextIdx] : double.MaxValue;
+                if (nextChange - change >= gapSeconds)
+                {
+                    splitPoint = change; // end of the high-density cluster
+                    break;
+                }
+            }
+
+            if (splitPoint < 0) continue; // no clear gap found — leave boundary alone
+            if (splitPoint <= seg.StartSeconds + 1.0) continue; // degenerate (gap at very start)
+            if (splitPoint >= seg.EndSeconds - 1.0) continue;   // would swallow the whole segment
+
+            // Extend preceding commercial to splitPoint; program starts at splitPoint.
+            result[i - 1] = new Segment(result[i - 1].StartSeconds, splitPoint, true);
+            result[i]     = new Segment(splitPoint, seg.EndSeconds, false);
+        }
+
+        return result;
+    }
+
+    private static List<Segment> MergeAdjacentSameType(List<Segment> segments)
+    {
+        var merged = new List<Segment> { segments[0] };
+        for (int i = 1; i < segments.Count; i++)
+        {
+            var prev = merged[^1];
+            var cur = segments[i];
+            if (prev.IsCommercial == cur.IsCommercial)
+                merged[^1] = new Segment(prev.StartSeconds, cur.EndSeconds, prev.IsCommercial);
+            else
+                merged.Add(cur);
+        }
+        return merged;
+    }
+
     // The logo signal alone can't distinguish "a real ad break" from "a stretch where the bug
     // happens to be hidden for some other reason" — most commonly the opening titles, where
     // networks often suppress the bug entirely, or a dark scene that defeats the logo mask.
