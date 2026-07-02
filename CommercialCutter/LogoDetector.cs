@@ -39,14 +39,15 @@ namespace CommercialCutter;
 // from adjacent static-but-irrelevant content (a console prop, a letterbox edge, a single glyph
 // stroke) using per-pixel statistics alone. The *center point* those attempts converged on was
 // consistently close to correct, though — so this uses the centroid purely for location and then
-// places a fixed-size box (deliberately a bit larger than the biggest bug crop tracked in this
-// project, e.g. Analyzer's own reference examples) around it. Analyzer.BuildLogoMask already
-// restricts the similarity comparison to just the high-contrast pixels *within* whatever box gets
-// drawn (see its use in ScoreThumbnails/SimAtOffset), so a generously-sized box costs little:
-// the empty margin around the real bug is masked out of the score automatically, not averaged in.
-// Both statistics are plain arithmetic on pixel arrays — no model, nothing to train — and the
-// result is still just a *suggestion* the caller shows the user to confirm, nudge, or override
-// entirely in the same box-select dialog used for manual drawing.
+// places a fixed-size box (a modest margin over the biggest bug crop tracked in this project) around
+// it. A much more generous margin was tried first, on the theory that Analyzer.BuildLogoMask's
+// exclusion of low-contrast background pixels makes an oversized box nearly free — but that turned
+// out to be wrong in practice: confirmed on a real episode where the extra margin measurably
+// degraded the similarity signal and flipped a passing result into a failing one. See the
+// DefaultCropWidthFraction/DefaultCropHeightFraction comment for the corrected sizing. Both
+// statistics are plain arithmetic on pixel arrays — no model, nothing to train — and the result is
+// still just a *suggestion* the caller shows the user to confirm, nudge, or override entirely in
+// the same box-select dialog used for manual drawing.
 public static class LogoDetector
 {
     public record Suggestion(CropRect Crop, double SampleAtSeconds, double Confidence);
@@ -60,11 +61,15 @@ public static class LogoDetector
     // proportion of the picture, not a fixed pixel size, so an HD recording needs a
     // proportionally larger box than an SD one for the same logo. Calibrated against every
     // known-good hand-drawn crop tracked in this project so far (roughly 85-96px wide in 704-wide
-    // SD recordings, ~0.12-0.14 of frame width) with real margin on top, per the user's own
-    // preference: a box a little bigger than the biggest bug seen costs almost nothing (see the
-    // class comment on why), while a box even slightly too small can crop the logo outright.
-    private const double DefaultCropWidthFraction = 0.19;
-    private const double DefaultCropHeightFraction = 0.18;
+    // SD recordings, ~0.12-0.14 of frame width) with modest margin on top. An earlier, much more
+    // generous size (0.19/0.18 — nearly 50% bigger than the largest known crop) turned out to be a
+    // real mistake, not just a theoretical one: confirmed on a real episode ("All Our Yesterdays")
+    // where BuildLogoMask's background-pixel exclusion was assumed to make an oversized box nearly
+    // free, but the extra margin measurably degraded the similarity signal enough to flip a
+    // passing 8-break result into a failing 9-break one. This smaller size still comfortably
+    // covers every known-good reference crop with room to spare, without the regression.
+    private const double DefaultCropWidthFraction = 0.15;
+    private const double DefaultCropHeightFraction = 0.15;
 
     public static async Task<Suggestion?> AutoDetectAsync(
         string videoPath, double durationSeconds, IProgress<double>? progress = null, CancellationToken ct = default)

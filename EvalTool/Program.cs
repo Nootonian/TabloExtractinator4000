@@ -43,6 +43,23 @@ var expectedMinutes = double.Parse(args[5], CultureInfo.InvariantCulture);
 
 var duration = await Ffmpeg.GetDurationSecondsAsync(video);
 
+var recropArgIndex = Array.IndexOf(args, "--recrop");
+if (recropArgIndex >= 0)
+{
+    var rx = int.Parse(args[recropArgIndex + 1], CultureInfo.InvariantCulture);
+    var ry = int.Parse(args[recropArgIndex + 2], CultureInfo.InvariantCulture);
+    var rw = int.Parse(args[recropArgIndex + 3], CultureInfo.InvariantCulture);
+    var rh = int.Parse(args[recropArgIndex + 4], CultureInfo.InvariantCulture);
+    var crop = new CropRect(rx, ry, rw, rh);
+    var sampleAt = args.Length > recropArgIndex + 5 && double.TryParse(args[recropArgIndex + 5], CultureInfo.InvariantCulture, out var sa)
+        ? sa : config.SampleAtSeconds ?? duration * 0.25;
+    Console.WriteLine($"Recataloging with crop x={rx} y={ry} w={rw} h={rh} sampleAt={sampleAt:F1}...");
+    await Cataloger.CatalogAsync(video, crop, thumbsDir, interval, duration);
+    var recropRefPath = Path.Combine(thumbsDir, "..", "recrop_reference.jpg");
+    await Cataloger.CatalogReferenceCropAsync(video, sampleAt, crop, recropRefPath);
+    config = new CutterConfig(crop, Path.GetFullPath(recropRefPath), config.FrameWidth, config.FrameHeight, sampleAt);
+}
+
 var cachePath = video + ".blacksilence.cache.json";
 List<(double Start, double End)> black, silence;
 if (File.Exists(cachePath))
