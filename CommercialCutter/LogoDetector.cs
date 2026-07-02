@@ -31,9 +31,22 @@ namespace CommercialCutter;
 // the "reference" sample it picked was inside a commercial. MAD tolerates a large fraction of
 // contaminated samples without the true bug's score being pulled down by them, because a median-
 // based statistic isn't dragged toward outliers the way a mean-based one is.
-// Both are plain arithmetic on pixel arrays — no model, nothing to train — and the result is
-// still just a *suggestion* the caller shows the user to confirm, nudge, or override entirely in
-// the same box-select dialog used for manual drawing.
+//
+// Sizing the box itself turned out to be the unreliable part — three different attempts (a
+// sliding fixed-size window, the same window with a content-tightening pass, a weighted-centroid
+// spread) each fixed the specific failure the previous one had but introduced a new one, because
+// a translucent/partial-opacity bug doesn't have a clean, universal pixel signature separating it
+// from adjacent static-but-irrelevant content (a console prop, a letterbox edge, a single glyph
+// stroke) using per-pixel statistics alone. The *center point* those attempts converged on was
+// consistently close to correct, though — so this uses the centroid purely for location and then
+// places a fixed-size box (deliberately a bit larger than the biggest bug crop tracked in this
+// project, e.g. Analyzer's own reference examples) around it. Analyzer.BuildLogoMask already
+// restricts the similarity comparison to just the high-contrast pixels *within* whatever box gets
+// drawn (see its use in ScoreThumbnails/SimAtOffset), so a generously-sized box costs little:
+// the empty margin around the real bug is masked out of the score automatically, not averaged in.
+// Both statistics are plain arithmetic on pixel arrays — no model, nothing to train — and the
+// result is still just a *suggestion* the caller shows the user to confirm, nudge, or override
+// entirely in the same box-select dialog used for manual drawing.
 public static class LogoDetector
 {
     public record Suggestion(CropRect Crop, double SampleAtSeconds, double Confidence);
@@ -41,6 +54,17 @@ public static class LogoDetector
     private const int SampleCount = 40;
     private const int WorkingWidth = 480; // downscale target for the scan — plenty of resolution to find a corner logo, much cheaper to scan than full frames
     private const double BandHeightFraction = 0.35; // bottom N% of the frame — bugs live low on screen, per the user's own observation
+
+    // Fractions of the frame's own width/height, not fixed pixel counts, since broadcast overlays
+    // scale with the frame's native resolution — a channel's bug is authored at a consistent
+    // proportion of the picture, not a fixed pixel size, so an HD recording needs a
+    // proportionally larger box than an SD one for the same logo. Calibrated against every
+    // known-good hand-drawn crop tracked in this project so far (roughly 85-96px wide in 704-wide
+    // SD recordings, ~0.12-0.14 of frame width) with real margin on top, per the user's own
+    // preference: a box a little bigger than the biggest bug seen costs almost nothing (see the
+    // class comment on why), while a box even slightly too small can crop the logo outright.
+    private const double DefaultCropWidthFraction = 0.19;
+    private const double DefaultCropHeightFraction = 0.18;
 
     public static async Task<Suggestion?> AutoDetectAsync(
         string videoPath, double durationSeconds, IProgress<double>? progress = null, CancellationToken ct = default)
@@ -126,66 +150,97 @@ public static class LogoDetector
                 edge[y * frameW + x] = Math.Abs(gx) + Math.Abs(gy);
             }
 
-            // Summed-area tables (integral images) so any window's sum is an O(1) lookup no
-            // matter how many candidate sizes/positions get tried.
-            var madIntegral = BuildIntegral(mad, frameW, bandH);
-            var edgeIntegral = BuildIntegral(edge, frameW, bandH);
+            // Sliding a handful of fixed-size candidate windows and scoring each one (the first
+            // approach tried here) has a real failure mode: the window is generally larger than
+            // the tight glyph, so its exact position within the general area it lands in is only
+            // loosely constrained, and the score can be improved by drifting the window toward
+            // whichever side is emptiest (purely static black) rather than staying snug against
+            // the actual logo — confirmed on a real episode, where a console prop with changing
+            // readouts sitting immediately beside the real bug pulled the window away from it and
+            // toward the plain black on the bug's other side, cutting the bug in half.
+            //
+            // This instead finds where stable+edgy pixel *mass* actually clusters, directly: mark
+            // every pixel that's both low-deviation (stable across samples) and edge-bearing
+            // (real graphic content, not flat background), then take the weighted centroid and
+            // spread of that mass per side. A centroid can't be pulled off-target the way a
+            // fixed-size sliding window can — it's computed from exactly the pixels that qualify,
+            // nothing more, nothing less.
+            var madValues = (float[])mad.Clone();
+            Array.Sort(madValues);
+            // The 8th percentile of MAD across the whole band, not just one side — most of a
+            // frame's content (scenery, motion) is *not* stable across samples, so genuinely
+            // static pixels (the bug, letterboxing) are a small minority; a tight percentile isolates them
+            // without needing to know anything about this specific recording ahead of time.
+            var madThreshold = madValues[(int)(madValues.Length * 0.08)];
 
-            // Bugs are corner-anchored, never centered — restrict the scan to the outer third of
-            // each side rather than the whole band, and only ever keep the better of the two.
-            var sideWidth = frameW / 3;
-            var sizesW = new[] { 0.09, 0.13, 0.17 }; // fractions of frameW
-            var sizesH = new[] { 0.08, 0.11, 0.14 }; // fractions of full frame height
-            var stride = Math.Max(2, frameW / 120);
-            var fullFrameHeight = (int)Math.Round(origHeight * scale);
+            var sideWidth = frameW / 3; // bugs are corner-anchored, never centered
 
-            (int X, int Y, int W, int H, double Score)? best = null;
-
-            void ScanSide(int sideStartX, int sideEndX)
+            (double CenterX, double CenterY, double SpreadX, double SpreadY, double Weight)? ComputeSideCentroid(int sideStartX, int sideEndX)
             {
-                foreach (var wf in sizesW)
-                foreach (var hf in sizesH)
+                double sumW = 0, sumWX = 0, sumWY = 0;
+                for (int yy = 0; yy < bandH; yy++)
+                for (int xx = sideStartX; xx < sideEndX; xx++)
                 {
-                    var w = Math.Max(4, (int)(frameW * wf));
-                    var h = Math.Max(4, (int)(fullFrameHeight * hf));
-                    if (h >= bandH) continue;
-
-                    for (int x = sideStartX; x <= Math.Min(sideEndX, frameW - w); x += stride)
-                    for (int y = 0; y <= bandH - h; y += stride)
-                    {
-                        var area = (double)(w * h);
-                        var meanMad = QueryIntegral(madIntegral, frameW, x, y, w, h) / area;
-                        var meanEdge = QueryIntegral(edgeIntegral, frameW, x, y, w, h) / area;
-                        if (meanEdge < 1.0) continue; // reject flat/featureless regions outright — a real bug always has some graphic content
-
-                        // Low temporal deviation is the primary signal (a real bug is essentially
-                        // static); edge/content breaks ties against an equally-static but flat
-                        // patch (letterboxing, a plain sky) that would otherwise score just as well.
-                        var score = meanEdge - meanMad * 4.0;
-                        if (best is null || score > best.Value.Score)
-                            best = (x, y, w, h, score);
-                    }
+                    var idx = yy * frameW + xx;
+                    if (mad[idx] > madThreshold) continue;
+                    var wgt = edge[idx];
+                    sumW += wgt;
+                    sumWX += wgt * xx;
+                    sumWY += wgt * yy;
                 }
+                if (sumW < 1.0) return null; // no meaningful stable+edgy mass on this side at all
+
+                var cx = sumWX / sumW;
+                var cy = sumWY / sumW;
+
+                double sumVarX = 0, sumVarY = 0;
+                for (int yy = 0; yy < bandH; yy++)
+                for (int xx = sideStartX; xx < sideEndX; xx++)
+                {
+                    var idx = yy * frameW + xx;
+                    if (mad[idx] > madThreshold) continue;
+                    var wgt = edge[idx];
+                    sumVarX += wgt * (xx - cx) * (xx - cx);
+                    sumVarY += wgt * (yy - cy) * (yy - cy);
+                }
+                var stdX = Math.Sqrt(sumVarX / sumW);
+                var stdY = Math.Sqrt(sumVarY / sumW);
+                return (cx, cy, stdX, stdY, sumW);
             }
 
-            ScanSide(0, sideWidth);                // bottom-left
-            ScanSide(frameW - sideWidth, frameW);   // bottom-right
+            var leftCentroid = ComputeSideCentroid(0, sideWidth);
+            var rightCentroid = ComputeSideCentroid(frameW - sideWidth, frameW);
 
-            if (best is null) return null;
+            (double CenterX, double CenterY, double SpreadX, double SpreadY, double Weight)? winningCentroid =
+                leftCentroid is null ? rightCentroid
+                : rightCentroid is null ? leftCentroid
+                : leftCentroid.Value.Weight >= rightCentroid.Value.Weight ? leftCentroid : rightCentroid;
+            if (winningCentroid is null) return null;
 
-            // Map the winning window from the downscaled working space back to full source-frame
-            // pixel coordinates — everything downstream (CatalogAsync, reference crop capture)
-            // works in original resolution.
-            var (bx, by, bw, bh, bestScore) = best.Value;
-            var origX = (int)Math.Round(bx / scale);
-            var origY = (int)Math.Round((bandTop + by) / scale);
-            var origW = (int)Math.Round(bw / scale);
-            var origH = (int)Math.Round(bh / scale);
-            origX = Math.Clamp(origX, 0, origWidth - 1);
-            origY = Math.Clamp(origY, 0, origHeight - 1);
-            origW = Math.Clamp(origW, 1, origWidth - origX);
-            origH = Math.Clamp(origH, 1, origHeight - origY);
+            var (centerX, centerY, _, _, weight) = winningCentroid.Value;
+
+            // Map the centroid from the downscaled working space back to full source-frame pixel
+            // coordinates, then place a fixed-size box around it — see the class comment for why
+            // sizing from the centroid's own spread turned out to be the unreliable part.
+            var origCenterX = centerX / scale;
+            var origCenterY = (bandTop + centerY) / scale;
+            var origW = (int)Math.Round(origWidth * DefaultCropWidthFraction);
+            var origH = (int)Math.Round(origHeight * DefaultCropHeightFraction);
+            var origX = (int)Math.Round(origCenterX - origW / 2.0);
+            var origY = (int)Math.Round(origCenterY - origH / 2.0);
+            origW = Math.Clamp(origW, 1, origWidth);
+            origH = Math.Clamp(origH, 1, origHeight);
+            origX = Math.Clamp(origX, 0, origWidth - origW);
+            origY = Math.Clamp(origY, 0, origHeight - origH);
             var crop = new CropRect(origX, origY, origW, origH);
+
+            // Working-space box for the reference-frame closeness/sharpness check below — same
+            // fixed proportions, just not yet scaled back to original resolution.
+            var bw = Math.Clamp((int)Math.Round(frameW * DefaultCropWidthFraction), 1, frameW);
+            var workingFrameHeight = (int)Math.Round(origHeight * scale);
+            var bh = Math.Clamp((int)Math.Round(workingFrameHeight * DefaultCropHeightFraction), 1, bandH);
+            var bx = Math.Clamp((int)Math.Round(centerX - bw / 2.0), 0, frameW - bw);
+            var by = Math.Clamp((int)Math.Round(centerY - bh / 2.0), 0, bandH - bh);
 
             // Pick a reference frame from among the sampled instants — but sharpest alone isn't
             // safe: a sample that happens to fall inside a commercial can have an unrelated ad
@@ -237,38 +292,12 @@ public static class LogoDetector
             // A rough, unitless confidence signal for the caller to log — high edge content
             // relative to variance means a crisp, stable graphic; low means a marginal call
             // (e.g. a translucent/soft-edged bug) worth double-checking by eye before trusting.
-            var confidence = bestScore;
+            var confidence = weight;
             return new Suggestion(crop, times[bestFrameIndex], confidence);
         }
         finally
         {
             try { Directory.Delete(workDir, recursive: true); } catch { /* best-effort cleanup of a temp scratch dir */ }
         }
-    }
-
-    // Summed-area table: integral[y,x] = sum of all source pixels in the rectangle (0,0)-(x-1,y-1).
-    // Lets QueryIntegral answer "sum over any axis-aligned window" in O(1) regardless of window
-    // size, which is what makes scanning many candidate sizes across many positions affordable.
-    private static double[] BuildIntegral(float[] source, int width, int height)
-    {
-        var integral = new double[(width + 1) * (height + 1)];
-        int stride = width + 1;
-        for (int y = 0; y < height; y++)
-        for (int x = 0; x < width; x++)
-        {
-            integral[(y + 1) * stride + (x + 1)] =
-                source[y * width + x] + integral[y * stride + (x + 1)] + integral[(y + 1) * stride + x] - integral[y * stride + x];
-        }
-        return integral;
-    }
-
-    private static double QueryIntegral(double[] integral, int width, int x, int y, int w, int h)
-    {
-        int stride = width + 1;
-        double A = integral[y * stride + x];
-        double B = integral[y * stride + (x + w)];
-        double C = integral[(y + h) * stride + x];
-        double D = integral[(y + h) * stride + (x + w)];
-        return D - B - C + A;
     }
 }
