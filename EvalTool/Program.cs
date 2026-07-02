@@ -94,16 +94,13 @@ if (fixedDropArgIndex >= 0)
 }
 else if (args.Contains("--auto-strategy"))
 {
-    var (autoSegments, autoThreshold, usedAdaptive, passedValidation, keptSeconds, usedFallback) = Analyzer.SelectBestThresholdStrategyValidated(
+    var (autoSegments, autoThreshold, usedAdaptive, _, keptSeconds, usedFallback) = Analyzer.SelectBestThresholdStrategyValidated(
         scores, interval, expectedMinutes * 60.0, blackIntervals: black, silenceIntervals: silence, sceneChangeTimes: sceneChanges,
         favorKeepingProgram: args.Contains("--favor-program"));
     segments = autoSegments;
     drop = autoThreshold;
     Console.WriteLine($"Auto-selected {(usedAdaptive ? "adaptive" : "absolute")} strategy, threshold {drop:F4}" + (usedFallback ? " (fallback from other strategy)" : ""));
-    var autoBreakCount = autoSegments.Count(s => s.IsCommercial);
-    Console.WriteLine(passedValidation
-        ? $"Validation: PASSED (kept {TimeSpan.FromSeconds(keptSeconds):hh\\:mm\\:ss}, {autoBreakCount} break(s))"
-        : $"Validation: FAILED — kept {TimeSpan.FromSeconds(keptSeconds):hh\\:mm\\:ss} ({autoBreakCount} break(s)); undershoots target by more than {Analyzer.DefaultMaxUnderrunFraction:P0} or exceeds the {Analyzer.DefaultMaxReasonableBreakCount}-break sanity cap, even after trying both strategies");
+    Console.WriteLine($"(intermediate, pre-refinement kept: {TimeSpan.FromSeconds(keptSeconds):hh\\:mm\\:ss} — final validation printed after trim-promo/scene-density below)");
 }
 else
 {
@@ -169,6 +166,14 @@ if (args.Contains("--scene-density") && sceneChanges is not null)
 }
 segments = Analyzer.RemoveDegenerateSegments(segments);
 segments = Analyzer.ExtendLastSegmentToDuration(segments, duration);
+
+if (args.Contains("--auto-strategy"))
+{
+    var finalCheck = Analyzer.ValidateFinalSegments(segments, expectedMinutes * 60.0);
+    Console.WriteLine(finalCheck.Passed
+        ? $"Validation: PASSED (kept {TimeSpan.FromSeconds(finalCheck.KeptSeconds):hh\\:mm\\:ss}, {finalCheck.BreakCount} break(s))"
+        : $"Validation: FAILED — kept {TimeSpan.FromSeconds(finalCheck.KeptSeconds):hh\\:mm\\:ss} ({finalCheck.BreakCount} break(s)); undershoots target by more than {Analyzer.DefaultMaxUnderrunFraction:P0} or exceeds the {Analyzer.DefaultMaxReasonableBreakCount}-break sanity cap");
+}
 Console.WriteLine();
 
 var isCutFormat = File.ReadAllLines(tsvPath).Any(l => System.Text.RegularExpressions.Regex.IsMatch(l, @"cut\s+(?:from\s+)?\S+\s+to\s+\S+", System.Text.RegularExpressions.RegexOptions.IgnoreCase));

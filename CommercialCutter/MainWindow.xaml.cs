@@ -520,19 +520,18 @@ public partial class MainWindow : Window
                 if (hasExpectedLength)
                 {
                     Log($"Trying both local-adaptive and absolute-threshold strategies for ~{expectedMinutes:F0} min of program, will keep whichever fits this recording better...");
-                    var (found, threshold, isAdaptiveResult, passedValidation, keptSeconds, usedFallback) = Analyzer.SelectBestThresholdStrategyValidated(
+                    var (found, threshold, isAdaptiveResult, _, keptSeconds, usedFallback) = Analyzer.SelectBestThresholdStrategyValidated(
                         scores, interval, expectedMinutes * 60.0, Analyzer.LocalWindowSeconds, adUnitSeconds, minBreakSeconds, black, silence, maxNudgeSeconds,
                         favorKeepingProgram: favorKeepingProgram, sceneChangeTimes: sceneChanges);
                     segments = found;
                     var lengthDeltaFraction = (keptSeconds - expectedMinutes * 60.0) / (expectedMinutes * 60.0);
                     Log($"Kept {TimeSpan.FromSeconds(keptSeconds):hh\\:mm\\:ss} of a {expectedMinutes:F0}-minute target " +
                         $"({(lengthDeltaFraction >= 0 ? "+" : "")}{lengthDeltaFraction:P1}).");
+                    // Not a hard warning here — this measurement is still before trim-promo and
+                    // scene-density, both of which can only shrink the break count further. The
+                    // real check runs once the segments are truly final, below.
                     if (usedFallback)
                         Log($"Primary strategy failed length/fragmentation validation — fell back to the other strategy, which kept {TimeSpan.FromSeconds(keptSeconds):hh\\:mm\\:ss}.");
-                    if (!passedValidation)
-                        Log($"WARNING: kept program ({TimeSpan.FromSeconds(keptSeconds):hh\\:mm\\:ss}) is more than {Analyzer.DefaultMaxUnderrunFraction:P0} short of the " +
-                            $"{expectedMinutes:F0}-minute target, or too fragmented ({segments.Count(s => s.IsCommercial)} breaks vs. a {Analyzer.DefaultMaxReasonableBreakCount}-break sanity cap), " +
-                            "even after trying both strategies — this recording's logo signal may not be reliable. Review the segments below closely before cutting.");
                     if (isAdaptiveResult)
                     {
                         usedThresholdLabel = $"local baseline − {threshold:F3}";
@@ -637,6 +636,17 @@ public partial class MainWindow : Window
                 segments = Analyzer.RemoveDegenerateSegments(segments);
                 segments = Analyzer.ExtendLastSegmentToDuration(segments, _durationSeconds);
                 ConfigStore.SaveSegments(_segmentsPath, segments);
+
+                // The real check — against the truly final segment list, not the intermediate
+                // count strategy selection saw before trim-promo/scene-density had their say.
+                if (hasExpectedLength)
+                {
+                    var finalCheck = Analyzer.ValidateFinalSegments(segments, expectedMinutes * 60.0);
+                    if (!finalCheck.Passed)
+                        Log($"WARNING: kept program ({TimeSpan.FromSeconds(finalCheck.KeptSeconds):hh\\:mm\\:ss}) is more than {Analyzer.DefaultMaxUnderrunFraction:P0} short of the " +
+                            $"{expectedMinutes:F0}-minute target, or too fragmented ({finalCheck.BreakCount} breaks vs. a {Analyzer.DefaultMaxReasonableBreakCount}-break sanity cap) " +
+                            "— this recording's logo signal may not be reliable. Review the segments below closely before cutting.");
+                }
 
                 Segments.Clear();
                 foreach (var s in segments)
@@ -1094,17 +1104,15 @@ public partial class MainWindow : Window
                         var batchBaseline = Analyzer.ComputeLocalBaseline(scores, interval, Analyzer.LocalWindowSeconds);
                         if (hasExpectedLength)
                         {
-                            var (found, threshold, isAdaptiveResult, passedValidation, keptSeconds, usedFallback) = Analyzer.SelectBestThresholdStrategyValidated(
+                            var (found, threshold, isAdaptiveResult, _, keptSeconds, usedFallback) = Analyzer.SelectBestThresholdStrategyValidated(
                                 scores, interval, expectedMinutes * 60.0, Analyzer.LocalWindowSeconds, adUnitSeconds, minBreakSeconds, black, silence, maxNudgeSeconds,
                                 favorKeepingProgram: favorKeepingProgram, sceneChangeTimes: sceneChanges);
                             var lengthDeltaFraction = (keptSeconds - expectedMinutes * 60.0) / (expectedMinutes * 60.0);
                             Log($"{row.RelativePath}: kept {TimeSpan.FromSeconds(keptSeconds):hh\\:mm\\:ss} of a {expectedMinutes:F0}-minute target " +
                                 $"({(lengthDeltaFraction >= 0 ? "+" : "")}{lengthDeltaFraction:P1}).");
-                            if (!passedValidation)
-                                throw new InvalidOperationException(
-                                    $"kept program ({TimeSpan.FromSeconds(keptSeconds):hh\\:mm\\:ss}) is more than {Analyzer.DefaultMaxUnderrunFraction:P0} short of the " +
-                                    $"{expectedMinutes:F0}-minute target, or too fragmented (vs. a {Analyzer.DefaultMaxReasonableBreakCount}-break sanity cap), even after trying " +
-                                    "both strategies — logo signal likely unreliable for this recording; needs manual review, not left unattended.");
+                            // Not a hard gate here — this measurement is still before trim-promo and
+                            // scene-density, both of which can only shrink the break count further.
+                            // The real pass/fail check runs once the segments are truly final, below.
                             if (usedFallback)
                                 Log($"{row.RelativePath}: primary strategy failed length/fragmentation validation — fell back to the other strategy.");
                             segments = found;
@@ -1173,6 +1181,18 @@ public partial class MainWindow : Window
                         Log($"{row.RelativePath}: strategy={strategyLabel}, {segments.Count} segment(s), " +
                             $"removing {TimeSpan.FromSeconds(commercialTotal):hh\\:mm\\:ss} of {TimeSpan.FromSeconds(duration):hh\\:mm\\:ss} " +
                             $"(keeping {TimeSpan.FromSeconds(programTotal):hh\\:mm\\:ss}).");
+                        // The real pass/fail gate — checked against the truly final segment list
+                        // (after trim-promo, scene-density, and degenerate-segment cleanup have
+                        // all had their say), not the intermediate count strategy selection saw.
+                        if (hasExpectedLength)
+                        {
+                            var finalCheck = Analyzer.ValidateFinalSegments(segments, expectedMinutes * 60.0);
+                            if (!finalCheck.Passed)
+                                throw new InvalidOperationException(
+                                    $"kept program ({TimeSpan.FromSeconds(finalCheck.KeptSeconds):hh\\:mm\\:ss}) is more than {Analyzer.DefaultMaxUnderrunFraction:P0} short of the " +
+                                    $"{expectedMinutes:F0}-minute target, or too fragmented ({finalCheck.BreakCount} breaks vs. a {Analyzer.DefaultMaxReasonableBreakCount}-break sanity cap) " +
+                                    "— logo signal likely unreliable for this recording; needs manual review, not left unattended.");
+                        }
                         // Same chart Step 3 draws for a single video, reused here so the batch
                         // grid isn't the only feedback while working unattended through a folder —
                         // it's the most useful signal for spotting a bad file at a glance.

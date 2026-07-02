@@ -1614,6 +1614,27 @@ public static class Analyzer
         return segments;
     }
 
+    // SelectBestThresholdStrategyValidated's own pass/fail check runs before trim-promo and the
+    // scene-density pass, both of which only ever remove/merge segments (never add), so checking
+    // there can reject a recording that the *final* pipeline would have produced a perfectly
+    // acceptable result for (confirmed on a real episode: strategy selection saw 9 breaks and
+    // failed the sanity cap, but trim-promo + scene-density merged it down to 8 — within the cap —
+    // for a final result that was 97% accurate against ground truth). This re-checks the same two
+    // conditions (kept length, break count) against whatever the caller considers truly final —
+    // after every refinement step has run — so a recording only gets rejected for what's actually
+    // going to end up in the output, not an intermediate count that later steps would have fixed.
+    public static (bool Passed, double KeptSeconds, int BreakCount) ValidateFinalSegments(
+        List<Segment> segments, double targetProgramSeconds,
+        double maxUnderrunFraction = DefaultMaxUnderrunFraction,
+        int maxReasonableBreakCount = DefaultMaxReasonableBreakCount)
+    {
+        var keptSeconds = segments.Where(s => !s.IsCommercial).Sum(s => s.DurationSeconds);
+        var breakCount = segments.Count(s => s.IsCommercial);
+        var minAcceptableSeconds = targetProgramSeconds * (1.0 - maxUnderrunFraction);
+        var passed = keptSeconds >= minAcceptableSeconds && breakCount <= maxReasonableBreakCount;
+        return (passed, keptSeconds, breakCount);
+    }
+
     // How well this recording's logo-absence signal separates real breaks from ordinary program,
     // measured directly from it rather than assumed: average absence fraction inside segments
     // already classified (and corroborated) as commercial, minus the same for segments classified
