@@ -1110,6 +1110,10 @@ public partial class MainWindow : Window
                         Log($"{row.RelativePath}: strategy={strategyLabel}, {segments.Count} segment(s), " +
                             $"removing {TimeSpan.FromSeconds(commercialTotal):hh\\:mm\\:ss} of {TimeSpan.FromSeconds(duration):hh\\:mm\\:ss} " +
                             $"(keeping {TimeSpan.FromSeconds(programTotal):hh\\:mm\\:ss}).");
+                        // Same chart Step 3 draws for a single video, reused here so the batch
+                        // grid isn't the only feedback while working unattended through a folder —
+                        // it's the most useful signal for spotting a bad file at a glance.
+                        Dispatcher.Invoke(() => DrawSimilarityChart(scores, batchCutoff, segments));
 
                         // Batch mode keeps the original filename in place rather than producing a
                         // separate "_clean" copy: cut to a temp file first (ffmpeg is still reading
