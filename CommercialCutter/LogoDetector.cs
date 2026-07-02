@@ -175,18 +175,79 @@ public static class LogoDetector
 
             var sideWidth = frameW / 3; // bugs are corner-anchored, never centered
 
+            // Pure-black letterbox bar rows themselves (not just the edge where they meet the
+            // picture) are excluded outright — a translucent bug is composited onto the active
+            // picture, never onto the black bar itself, so there's no legitimate reason to keep
+            // scanning them. This catches the bar's own body directly by brightness, independent of
+            // the edge-based dilation below which only catches the boundary transition.
+            const float BlackBarBrightnessThreshold = 12f;
+            var blackBarRow = new bool[bandH];
+            for (int yy = 0; yy < bandH; yy++)
+            {
+                int darkCount = 0;
+                for (int xx = 0; xx < frameW; xx++)
+                    if (median[yy * frameW + xx] < BlackBarBrightnessThreshold) darkCount++;
+                blackBarRow[yy] = darkCount > frameW * 0.9;
+            }
+
+            // Letterbox/pillarbox mastering (content authored wider than the frame, with black
+            // bars filled in) creates a razor-sharp, perfectly static horizontal line across the
+            // *entire* frame width at the bar boundary — which beats a real corner bug on both of
+            // the signals this detector relies on (rock-solid stability across every sample, and a
+            // sharp edge), and does so identically on the left and right thirds since it isn't
+            // corner-anchored at all. Confirmed on a real recording: both sides picked the exact
+            // same row with near-zero vertical spread and a horizontal spread nearly the width of
+            // an entire third, which a small logo graphic never produces. A genuine bug's stable-
+            // edgy mass is concentrated in one corner, not smeared across most of the frame's
+            // width — so any row whose stable+edgy pixels span more than half of the full frame
+            // width is treated as a global artifact, not logo content, and excluded up front.
+            var rowSpanCount = new int[bandH];
+            for (int yy = 0; yy < bandH; yy++)
+            {
+                int count = 0;
+                for (int xx = 0; xx < frameW; xx++)
+                {
+                    var idx = yy * frameW + xx;
+                    if (mad[idx] <= madThreshold && edge[idx] > 0) count++;
+                }
+                rowSpanCount[yy] = count;
+            }
+            var barRows = new bool[bandH];
+            for (int yy = 0; yy < bandH; yy++) barRows[yy] = rowSpanCount[yy] > frameW / 2;
+            // A letterbox boundary is anti-aliased over a couple of rows, not a single hard pixel
+            // line — the strongest row trips the width-span threshold outright, but its immediate
+            // neighbors carry a fainter partial version of the same full-width edge that isn't wide
+            // enough alone to trip the check, yet is still strong enough locally to outweigh a
+            // small corner logo. Dilating the suppression a couple of rows in each direction catches
+            // that bleed without needing a second, harder-to-tune threshold.
+            const int BarRowDilation = 2;
+            var dilatedBarRows = new bool[bandH];
+            for (int yy = 0; yy < bandH; yy++)
+            {
+                if (!barRows[yy]) continue;
+                for (int dy = -BarRowDilation; dy <= BarRowDilation; dy++)
+                {
+                    var ny = yy + dy;
+                    if (ny >= 0 && ny < bandH) dilatedBarRows[ny] = true;
+                }
+            }
+            for (int yy = 0; yy < bandH; yy++) barRows[yy] = dilatedBarRows[yy] || blackBarRow[yy];
+
             (double CenterX, double CenterY, double SpreadX, double SpreadY, double Weight)? ComputeSideCentroid(int sideStartX, int sideEndX)
             {
                 double sumW = 0, sumWX = 0, sumWY = 0;
                 for (int yy = 0; yy < bandH; yy++)
-                for (int xx = sideStartX; xx < sideEndX; xx++)
                 {
-                    var idx = yy * frameW + xx;
-                    if (mad[idx] > madThreshold) continue;
-                    var wgt = edge[idx];
-                    sumW += wgt;
-                    sumWX += wgt * xx;
-                    sumWY += wgt * yy;
+                    if (barRows[yy]) continue;
+                    for (int xx = sideStartX; xx < sideEndX; xx++)
+                    {
+                        var idx = yy * frameW + xx;
+                        if (mad[idx] > madThreshold) continue;
+                        var wgt = edge[idx];
+                        sumW += wgt;
+                        sumWX += wgt * xx;
+                        sumWY += wgt * yy;
+                    }
                 }
                 if (sumW < 1.0) return null; // no meaningful stable+edgy mass on this side at all
 
@@ -195,13 +256,16 @@ public static class LogoDetector
 
                 double sumVarX = 0, sumVarY = 0;
                 for (int yy = 0; yy < bandH; yy++)
-                for (int xx = sideStartX; xx < sideEndX; xx++)
                 {
-                    var idx = yy * frameW + xx;
-                    if (mad[idx] > madThreshold) continue;
-                    var wgt = edge[idx];
-                    sumVarX += wgt * (xx - cx) * (xx - cx);
-                    sumVarY += wgt * (yy - cy) * (yy - cy);
+                    if (barRows[yy]) continue;
+                    for (int xx = sideStartX; xx < sideEndX; xx++)
+                    {
+                        var idx = yy * frameW + xx;
+                        if (mad[idx] > madThreshold) continue;
+                        var wgt = edge[idx];
+                        sumVarX += wgt * (xx - cx) * (xx - cx);
+                        sumVarY += wgt * (yy - cy) * (yy - cy);
+                    }
                 }
                 var stdX = Math.Sqrt(sumVarX / sumW);
                 var stdY = Math.Sqrt(sumVarY / sumW);
