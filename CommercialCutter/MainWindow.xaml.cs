@@ -497,6 +497,9 @@ public partial class MainWindow : Window
                         scores, interval, expectedMinutes * 60.0, Analyzer.LocalWindowSeconds, adUnitSeconds, minBreakSeconds, black, silence, maxNudgeSeconds,
                         favorKeepingProgram: favorKeepingProgram, sceneChangeTimes: sceneChanges);
                     segments = found;
+                    var lengthDeltaFraction = (keptSeconds - expectedMinutes * 60.0) / (expectedMinutes * 60.0);
+                    Log($"Kept {TimeSpan.FromSeconds(keptSeconds):hh\\:mm\\:ss} of a {expectedMinutes:F0}-minute target " +
+                        $"({(lengthDeltaFraction >= 0 ? "+" : "")}{lengthDeltaFraction:P1}).");
                     if (usedFallback)
                         Log($"Primary strategy failed length/fragmentation validation — fell back to the other strategy, which kept {TimeSpan.FromSeconds(keptSeconds):hh\\:mm\\:ss}.");
                     if (!passedValidation)
@@ -1060,6 +1063,9 @@ public partial class MainWindow : Window
                             var (found, threshold, isAdaptiveResult, passedValidation, keptSeconds, usedFallback) = Analyzer.SelectBestThresholdStrategyValidated(
                                 scores, interval, expectedMinutes * 60.0, Analyzer.LocalWindowSeconds, adUnitSeconds, minBreakSeconds, black, silence, maxNudgeSeconds,
                                 favorKeepingProgram: favorKeepingProgram, sceneChangeTimes: sceneChanges);
+                            var lengthDeltaFraction = (keptSeconds - expectedMinutes * 60.0) / (expectedMinutes * 60.0);
+                            Log($"{row.RelativePath}: kept {TimeSpan.FromSeconds(keptSeconds):hh\\:mm\\:ss} of a {expectedMinutes:F0}-minute target " +
+                                $"({(lengthDeltaFraction >= 0 ? "+" : "")}{lengthDeltaFraction:P1}).");
                             if (!passedValidation)
                                 throw new InvalidOperationException(
                                     $"kept program ({TimeSpan.FromSeconds(keptSeconds):hh\\:mm\\:ss}) is more than {Analyzer.DefaultMaxUnderrunFraction:P0} short of the " +
