@@ -2,9 +2,35 @@ using System.Globalization;
 using System.Text.Json;
 using CommercialCutter;
 
+if (args.Length >= 1 && args[0] == "--autodetect")
+{
+    if (args.Length < 2)
+    {
+        Console.Error.WriteLine("usage: evaltool --autodetect <video>");
+        return 1;
+    }
+    var adVideo = args[1];
+    var adDuration = await Ffmpeg.GetDurationSecondsAsync(adVideo);
+    Console.WriteLine($"Duration: {adDuration:F1}s");
+    var progress = new Progress<double>(pct => Console.Write($"\r{pct:F0}%   "));
+    var suggestion = await LogoDetector.AutoDetectAsync(adVideo, adDuration, progress);
+    Console.WriteLine();
+    if (suggestion is null)
+    {
+        Console.WriteLine("No confident candidate found.");
+        return 1;
+    }
+    var c = suggestion.Crop;
+    Console.WriteLine($"Suggested crop: x={c.X} y={c.Y} w={c.Width} h={c.Height}");
+    Console.WriteLine($"Suggested sample-at: {suggestion.SampleAtSeconds:F1}s");
+    Console.WriteLine($"Confidence: {suggestion.Confidence:F2}");
+    return 0;
+}
+
 if (args.Length < 6)
 {
     Console.Error.WriteLine("usage: evaltool <video> <config.json> <thumbsDir> <groundTruthTsv> <intervalSeconds> <expectedMinutes>");
+    Console.Error.WriteLine("       evaltool --autodetect <video>");
     return 1;
 }
 

@@ -26,7 +26,11 @@ public partial class BoxSelectWindow : Window
     // not the timestamp it opened with, or "Sample at" reverts to the pre-scrub value on save.
     public double SelectedSeconds => _currentSeconds;
 
-    public BoxSelectWindow(string videoPath, string initialFramePath, double initialSeconds, double durationSeconds)
+    // Set by AutoDetectAsync's caller so a suggested box can be pre-drawn on open — the user
+    // still has to click Confirm (or drag a new one, or Cancel) before it's used for anything.
+    private readonly CropRect? _suggestedCrop;
+
+    public BoxSelectWindow(string videoPath, string initialFramePath, double initialSeconds, double durationSeconds, CropRect? suggestedCrop = null)
     {
         InitializeComponent();
 
@@ -34,9 +38,41 @@ public partial class BoxSelectWindow : Window
         _frameDir = Path.GetDirectoryName(Path.GetFullPath(initialFramePath))!;
         _durationSeconds = durationSeconds;
         _currentSeconds = initialSeconds;
+        _suggestedCrop = suggestedCrop;
 
         LoadFrame(initialFramePath);
         UpdateTimeText();
+        if (_suggestedCrop is not null)
+        {
+            StatusText.Text = "Suggested box shown below — click Confirm to use it, or drag a new one.";
+            Loaded += (_, _) => DrawSuggestedBox(_suggestedCrop);
+        }
+    }
+
+    // Mirrors Confirm_Click's source-pixel -> canvas-coordinate mapping, just inverted: places
+    // the suggested rectangle on screen from its known source-pixel box instead of reading a
+    // dragged rectangle back into one. Requires layout to have already run (ImageHost.ActualWidth/
+    // Height are 0 before that), hence wiring this to Loaded rather than calling it from the
+    // constructor directly.
+    private void DrawSuggestedBox(CropRect crop)
+    {
+        var hostW = ImageHost.ActualWidth;
+        var hostH = ImageHost.ActualHeight;
+        var srcW  = (double)_bitmap.PixelWidth;
+        var srcH  = (double)_bitmap.PixelHeight;
+
+        var scale   = Math.Min(hostW / srcW, hostH / srcH);
+        var renderW = srcW * scale;
+        var renderH = srcH * scale;
+        var offsetX = (hostW - renderW) / 2.0;
+        var offsetY = (hostH - renderH) / 2.0;
+
+        Canvas.SetLeft(SelectionRect, offsetX + crop.X * scale);
+        Canvas.SetTop(SelectionRect, offsetY + crop.Y * scale);
+        SelectionRect.Width  = crop.Width  * scale;
+        SelectionRect.Height = crop.Height * scale;
+        SelectionRect.Visibility = Visibility.Visible;
+        ConfirmButton.IsEnabled = true;
     }
 
     // BitmapImage caches decoded frames by URI, so re-extracting a new frame to the same

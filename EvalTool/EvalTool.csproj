@@ -20,6 +20,8 @@
     <Compile Include="..\CommercialCutter\Ffmpeg.cs" Link="Ffmpeg.cs" />
     <Compile Include="..\CommercialCutter\ConfigStore.cs" Link="ConfigStore.cs" />
     <Compile Include="..\CommercialCutter\LocalPaths.cs" Link="LocalPaths.cs" />
+    <Compile Include="..\CommercialCutter\Cataloger.cs" Link="Cataloger.cs" />
+    <Compile Include="..\CommercialCutter\LogoDetector.cs" Link="LogoDetector.cs" />
   </ItemGroup>
 
 </Project>

@@ -184,6 +184,7 @@ public partial class MainWindow : Window
         // persist what you type" even though the persistence itself is fine.
         SampleAtBox.IsEnabled = false;
         SelectBoxButton.IsEnabled = false;
+        AutoDetectBoxButton.IsEnabled = false;
 
         try
         {
@@ -216,6 +217,7 @@ public partial class MainWindow : Window
                 : userTypedSampleAt;
             SampleAtBox.IsEnabled = true;
             SelectBoxButton.IsEnabled = true;
+            AutoDetectBoxButton.IsEnabled = true;
             // A box drawn in an earlier session means analysis can run immediately — no need to
             // redraw it just because the app was restarted or a different video was opened first.
             AnalyzeButton.IsEnabled = File.Exists(_configPath);
@@ -246,13 +248,68 @@ public partial class MainWindow : Window
         }
 
         SelectBoxButton.IsEnabled = false;
+        AutoDetectBoxButton.IsEnabled = false;
+        try
+        {
+            await OpenBoxSelectDialogAsync(sampleAt, suggestedCrop: null);
+        }
+        finally
+        {
+            SelectBoxButton.IsEnabled = true;
+            AutoDetectBoxButton.IsEnabled = true;
+        }
+    }
+
+    private async void AutoDetectBox_Click(object sender, RoutedEventArgs e)
+    {
+        if (_videoPath is null || _configPath is null) return;
+
+        SelectBoxButton.IsEnabled = false;
+        AutoDetectBoxButton.IsEnabled = false;
+        try
+        {
+            LogoDetector.Suggestion? suggestion = null;
+            await RunWithProgressAsync(async (progress, ct) =>
+            {
+                Log("Scanning for the logo bug (bottom corners, ~30 sample frames)...");
+                suggestion = await LogoDetector.AutoDetectAsync(_videoPath, _durationSeconds, progress, ct);
+            }, "Auto-detecting logo bug...");
+
+            if (suggestion is null)
+            {
+                Log("Auto-detect couldn't find a confident candidate — try Draw Logo Box Manually instead.");
+                return;
+            }
+
+            var c = suggestion.Crop;
+            Log($"Auto-detect suggests x={c.X} y={c.Y} w={c.Width} h={c.Height} at {suggestion.SampleAtSeconds:F0}s " +
+                $"(confidence {suggestion.Confidence:F1} — higher is more confident; review the preview before confirming).");
+            await OpenBoxSelectDialogAsync(suggestion.SampleAtSeconds, suggestion.Crop);
+        }
+        catch (Exception ex)
+        {
+            Log($"Auto-detect failed: {ex.Message}");
+        }
+        finally
+        {
+            SelectBoxButton.IsEnabled = true;
+            AutoDetectBoxButton.IsEnabled = true;
+        }
+    }
+
+    // Shared tail of both the manual and auto-detect box-selection flows: extract the frame,
+    // show the dialog (optionally pre-seeded with a suggested rectangle), and on confirmation
+    // capture the reference crop and save the config exactly the same way regardless of which
+    // button started the flow.
+    private async Task OpenBoxSelectDialogAsync(double sampleAt, CropRect? suggestedCrop)
+    {
         try
         {
             Log($"Extracting frame at {sampleAt:F0}s...");
             var framePath = Path.Combine(_workDir!, "selectbox_frame.jpg");
-            await Cataloger.ExtractSingleFrameAsync(_videoPath, sampleAt, framePath);
+            await Cataloger.ExtractSingleFrameAsync(_videoPath!, sampleAt, framePath);
 
-            var window = new BoxSelectWindow(_videoPath, framePath, sampleAt, _durationSeconds);
+            var window = new BoxSelectWindow(_videoPath!, framePath, sampleAt, _durationSeconds, suggestedCrop);
             window.Owner = this;
             var ok = window.ShowDialog();
             if (ok != true || window.Result is null)
@@ -268,10 +325,10 @@ public partial class MainWindow : Window
             var actualSampleAt = window.SelectedSeconds;
             var crop = window.Result;
             var referencePath = Path.Combine(_workDir!, "reference_logo.jpg");
-            await Cataloger.CatalogReferenceCropAsync(_videoPath, actualSampleAt, crop, referencePath);
+            await Cataloger.CatalogReferenceCropAsync(_videoPath!, actualSampleAt, crop, referencePath);
 
-            var (w, h) = await Ffmpeg.GetFrameSizeAsync(_videoPath);
-            ConfigStore.SaveConfig(_configPath, new CutterConfig(crop, referencePath, w, h, actualSampleAt));
+            var (w, h) = await Ffmpeg.GetFrameSizeAsync(_videoPath!);
+            ConfigStore.SaveConfig(_configPath!, new CutterConfig(crop, referencePath, w, h, actualSampleAt));
 
             SampleAtBox.Text = actualSampleAt.ToString("F0", CultureInfo.InvariantCulture);
             BoxInfoText.Text = $"Box saved: x={crop.X} y={crop.Y} w={crop.Width} h={crop.Height}";
@@ -281,10 +338,6 @@ public partial class MainWindow : Window
         catch (Exception ex)
         {
             Log($"Box selection failed: {ex.Message}");
-        }
-        finally
-        {
-            SelectBoxButton.IsEnabled = true;
         }
     }
 

@@ -224,13 +224,17 @@
             <!-- Step 2: select logo box -->
             <TextBlock Text="2. Mark the station logo bug" FontWeight="Bold" FontSize="16" Margin="0,0,0,4" />
             <TextBlock TextWrapping="Wrap" Foreground="{StaticResource MutedFg}" Margin="0,0,0,8"
-                       Text="Pick a moment in the recording where the program (not a commercial) is on screen, then draw a tight box around the channel's logo bug. The tool watches that spot for the rest of the analysis." />
+                       Text="Auto-Detect scans the recording for the one thing in a bottom corner that stays pixel-identical while everything else changes — that's the bug — and picks the sharpest sampled frame to use as the reference. It's a suggestion, not a commitment: the box-select dialog opens with it already drawn, so you only need to click Confirm, or drag a new one if it's wrong." />
+            <DockPanel Margin="0,0,0,8">
+                <Button DockPanel.Dock="Left" x:Name="AutoDetectBoxButton" Content="Auto-Detect Bug..." Width="160"
+                        Click="AutoDetectBox_Click" IsEnabled="False" Margin="0,0,8,0" />
+                <Button DockPanel.Dock="Left" x:Name="SelectBoxButton" Content="Draw Logo Box Manually..." Width="170"
+                        Click="SelectBox_Click" IsEnabled="False" />
+            </DockPanel>
             <DockPanel Margin="0,0,0,8">
                 <TextBlock DockPanel.Dock="Left" Text="Sample at (seconds):" VerticalAlignment="Center" Margin="0,0,8,0" />
                 <TextBox x:Name="SampleAtBox" Width="100" Text="" VerticalContentAlignment="Center" HorizontalAlignment="Left" />
             </DockPanel>
-            <Button x:Name="SelectBoxButton" Content="Draw Logo Box..." Width="160" HorizontalAlignment="Left"
-                    Click="SelectBox_Click" IsEnabled="False" Margin="0,0,0,8" />
             <TextBlock x:Name="BoxInfoText" Foreground="{StaticResource MutedFg}" Margin="0,0,0,16" />
 
             <!-- Step 3: catalog + analyze -->
