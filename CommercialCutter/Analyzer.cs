@@ -1464,7 +1464,7 @@ public static class Analyzer
     // minutes, driven by a logo-similarity signal that was pure noise for that specific episode —
     // no strategy choice fixes a signal that bad, so failing loudly and leaving the file untouched
     // is the only safe outcome).
-    public const double DefaultMaxUnderrunFraction = 0.10;
+    public const double DefaultMaxUnderrunFraction = 0.07;
 
     // The length check above can be fooled the same way EstimateAbsenceSignalSeparation already
     // warns it can: a signal noisy enough to misclassify large stretches in *both* directions can
