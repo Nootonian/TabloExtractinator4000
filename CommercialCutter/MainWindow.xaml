@@ -381,7 +381,7 @@
             <TextBlock x:Name="BatchInfoText" Foreground="{StaticResource MutedFg}" Margin="0,0,0,16" />
 
             <TextBlock Text="Status" FontWeight="Bold" Margin="0,8,0,4" />
-            <TextBox x:Name="LogBox" Height="120" IsReadOnly="True" TextWrapping="Wrap"
+            <TextBox x:Name="LogBox" Height="240" IsReadOnly="True" TextWrapping="Wrap"
                      VerticalScrollBarVisibility="Auto" FontFamily="Consolas" />
         </StackPanel>
         </ScrollViewer>

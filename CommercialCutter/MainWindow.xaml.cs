@@ -163,8 +163,12 @@ public partial class MainWindow : Window
     private void Log(string message) =>
         Dispatcher.Invoke(() =>
         {
+            // Only follow new lines down if the view was already at (or very near) the bottom —
+            // otherwise appending during a long batch run keeps yanking the view away from
+            // whatever the user scrolled up to read. Same behavior as most log viewers/terminals.
+            var wasAtBottom = LogBox.VerticalOffset >= LogBox.ExtentHeight - LogBox.ViewportHeight - 2;
             LogBox.AppendText($"{DateTime.Now:HH:mm:ss}  {message}\n");
-            LogBox.ScrollToEnd();
+            if (wasAtBottom) LogBox.ScrollToEnd();
         });
 
     private async void BrowseVideo_Click(object sender, RoutedEventArgs e)
