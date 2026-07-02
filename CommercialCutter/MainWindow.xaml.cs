@@ -323,6 +323,29 @@ public partial class MainWindow : Window
         }
     }
 
+    // Batch mode has nothing like the Step 4 cut-map grid on screen per file — it's overwritten
+    // by the next file before there's a chance to look at it, and unattended runs may not be
+    // watched live at all. This is the same output-position math as RecomputeCutMap, just written
+    // to the log instead of a grid, so every batch file's splice points stay in the scrollback
+    // (and in whatever the user saves the log to) for cross-referencing the finished output later.
+    private void LogCutMap(string relativePath, List<Segment> segments)
+    {
+        double outputPosition = 0;
+        foreach (var seg in segments)
+        {
+            if (seg.IsCommercial)
+            {
+                Log($"{relativePath}: cut at output {TimeSpan.FromSeconds(outputPosition):hh\\:mm\\:ss} " +
+                    $"(removed source {TimeSpan.FromSeconds(seg.StartSeconds):hh\\:mm\\:ss}-{TimeSpan.FromSeconds(seg.EndSeconds):hh\\:mm\\:ss}, " +
+                    $"{TimeSpan.FromSeconds(seg.DurationSeconds):hh\\:mm\\:ss}).");
+            }
+            else
+            {
+                outputPosition += seg.DurationSeconds;
+            }
+        }
+    }
+
     private void DrawSimilarityChart(List<SampleScore> scores, double[] thresholdCurve, List<Segment> segments)
     {
         SimilarityChart.Children.Clear();
@@ -1110,6 +1133,7 @@ public partial class MainWindow : Window
                         Log($"{row.RelativePath}: strategy={strategyLabel}, {segments.Count} segment(s), " +
                             $"removing {TimeSpan.FromSeconds(commercialTotal):hh\\:mm\\:ss} of {TimeSpan.FromSeconds(duration):hh\\:mm\\:ss} " +
                             $"(keeping {TimeSpan.FromSeconds(programTotal):hh\\:mm\\:ss}).");
+                        LogCutMap(row.RelativePath, segments);
                         // Same chart Step 3 draws for a single video, reused here so the batch
                         // grid isn't the only feedback while working unattended through a folder —
                         // it's the most useful signal for spotting a bad file at a glance.
