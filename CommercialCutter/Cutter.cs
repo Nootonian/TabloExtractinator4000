@@ -24,7 +24,7 @@ public static class Cutter
     // -max_muxing_queue_size didn't help, and a finished file with a ~13% complete audio track
     // (verified against a real run) is the result. Encoding each stream in its own pass removes
     // the speed mismatch entirely: nothing is waiting on anything else's pacing.
-    public static async Task CutAsync(
+    public static async Task<List<Segment>> CutAsync(
         string videoPath, IReadOnlyList<Segment> segments, string outputPath, bool useNvenc,
         IProgress<double>? progress = null, CancellationToken ct = default)
     {
@@ -86,6 +86,7 @@ public static class Cutter
             combinedLog.AppendLine("=== mux ===").AppendLine(string.Join(" ", muxArgs)).AppendLine().AppendLine(muxStderr);
 
             progress?.Report(100.0);
+            return keep;
         }
         finally
         {
@@ -113,7 +114,7 @@ public static class Cutter
     // Fast path: no re-encoding at all. Every kept segment's start snaps to the nearest
     // preceding keyframe regardless of distance. Equivalent to HybridCutAsync with an
     // infinite snap tolerance.
-    public static Task<(int Copied, int Reencoded)> FastCutAsync(
+    public static Task<(int Copied, int Reencoded, List<Segment> ActualSegments)> FastCutAsync(
         string videoPath, IReadOnlyList<Segment> segments, IReadOnlyList<double> keyframeTimes, string outputPath,
         IProgress<double>? progress = null, CancellationToken ct = default) =>
         HybridCutAsync(videoPath, segments, keyframeTimes, double.MaxValue, false, outputPath, progress, ct);
@@ -123,8 +124,11 @@ public static class Cutter
     // the cut lands exactly on the analyzed boundary. The pieces are stitched together with the
     // concat demuxer at the end. This trades some of FastCutAsync's speed for tighter cuts on
     // segments where no keyframe happens to be nearby. Returns how many segments were
-    // stream-copied vs. re-encoded, for reporting to the user.
-    public static async Task<(int Copied, int Reencoded)> HybridCutAsync(
+    // stream-copied vs. re-encoded (for reporting to the user), and the segment boundaries
+    // *actually* used in the output — snapping a start to a keyframe can shift it several
+    // seconds from the analyzed boundary, so anything computing where a cut lands in the
+    // finished file (e.g. the cut-map log) needs these, not the pre-snap input segments.
+    public static async Task<(int Copied, int Reencoded, List<Segment> ActualSegments)> HybridCutAsync(
         string videoPath, IReadOnlyList<Segment> segments, IReadOnlyList<double> keyframeTimes,
         double snapToleranceSeconds, bool useNvenc, string outputPath,
         IProgress<double>? progress = null, CancellationToken ct = default)
@@ -132,6 +136,8 @@ public static class Cutter
         var keep = segments.Where(s => !s.IsCommercial && s.DurationSeconds > 0.05).ToList();
         if (keep.Count == 0)
             throw new InvalidOperationException("No program segments to keep — check the analysis output.");
+
+        var actualSegments = new List<Segment>();
 
         var workDir = Path.Combine(LocalPaths.GetWorkDir(videoPath), "fastcut_parts");
         if (Directory.Exists(workDir)) Directory.Delete(workDir, recursive: true);
@@ -161,6 +167,7 @@ public static class Cutter
 
                 var partStart = canCopy ? snappedStart : s.StartSeconds;
                 var duration = s.EndSeconds - partStart;
+                actualSegments.Add(new Segment(partStart, s.EndSeconds, false));
 
                 var partPath = Path.Combine(workDir, $"part_{i:D4}.mp4");
                 partPaths.Add(partPath);
@@ -212,7 +219,7 @@ public static class Cutter
             combinedLog.AppendLine("=== concat ===").AppendLine(string.Join(" ", concatArgs)).AppendLine().AppendLine(concatStderr);
 
             progress?.Report(100.0);
-            return (copiedCount, reencodedCount);
+            return (copiedCount, reencodedCount, actualSegments);
         }
         finally
         {

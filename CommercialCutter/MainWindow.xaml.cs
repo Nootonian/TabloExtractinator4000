@@ -329,24 +329,47 @@ public partial class MainWindow : Window
 
     // Batch mode has nothing like the Step 4 cut-map grid on screen per file — it's overwritten
     // by the next file before there's a chance to look at it, and unattended runs may not be
-    // watched live at all. This is the same output-position math as RecomputeCutMap, just written
-    // to the log instead of a grid, so every batch file's splice points stay in the scrollback
-    // (and in whatever the user saves the log to) for cross-referencing the finished output later.
-    private void LogCutMap(string relativePath, List<Segment> segments)
+    // watched live at all. So the splice points get logged too — but they have to be computed
+    // from what RunSelectedCutModeAsync actually cut, not the pre-cut analyzed segments: Fast and
+    // Hybrid mode snap each kept segment's start to the nearest keyframe (sometimes by several
+    // seconds), so logging the analyzed boundaries directly produced timestamps that didn't match
+    // the real output. This instead reconstructs the removed spans from the gaps between
+    // consecutive *actual* kept segments, which is correct regardless of cut mode.
+    // Same fix as LogCutMap, applied to the on-screen grid: called after a single-file cut
+    // completes so the grid reflects what's actually in the output instead of the pre-cut
+    // prediction RecomputeCutMap shows while segments are still being edited.
+    private void RecomputeCutMapFromActual(List<Segment> actualKeptSegments)
+    {
+        CutMap.Clear();
+        double outputPosition = 0;
+        for (int i = 0; i < actualKeptSegments.Count; i++)
+        {
+            var seg = actualKeptSegments[i];
+            outputPosition += seg.DurationSeconds;
+            if (i + 1 >= actualKeptSegments.Count) continue;
+            var next = actualKeptSegments[i + 1];
+            if (next.StartSeconds > seg.EndSeconds)
+                CutMap.Add(new CutMapRow(outputPosition, seg.EndSeconds, next.StartSeconds));
+        }
+    }
+
+    private void LogCutMap(string relativePath, List<Segment> actualKeptSegments)
     {
         double outputPosition = 0;
-        foreach (var seg in segments)
+        for (int i = 0; i < actualKeptSegments.Count; i++)
         {
-            if (seg.IsCommercial)
-            {
-                Log($"{relativePath}: cut at output {TimeSpan.FromSeconds(outputPosition):hh\\:mm\\:ss} " +
-                    $"(removed source {TimeSpan.FromSeconds(seg.StartSeconds):hh\\:mm\\:ss}-{TimeSpan.FromSeconds(seg.EndSeconds):hh\\:mm\\:ss}, " +
-                    $"{TimeSpan.FromSeconds(seg.DurationSeconds):hh\\:mm\\:ss}).");
-            }
-            else
-            {
-                outputPosition += seg.DurationSeconds;
-            }
+            var seg = actualKeptSegments[i];
+            outputPosition += seg.DurationSeconds;
+
+            if (i + 1 >= actualKeptSegments.Count) continue;
+            var next = actualKeptSegments[i + 1];
+            var removedStart = seg.EndSeconds;
+            var removedEnd = next.StartSeconds;
+            if (removedEnd <= removedStart) continue;
+
+            Log($"{relativePath}: cut at output {TimeSpan.FromSeconds(outputPosition):hh\\:mm\\:ss} " +
+                $"(removed source {TimeSpan.FromSeconds(removedStart):hh\\:mm\\:ss}-{TimeSpan.FromSeconds(removedEnd):hh\\:mm\\:ss}, " +
+                $"{TimeSpan.FromSeconds(removedEnd - removedStart):hh\\:mm\\:ss}).");
         }
     }
 
@@ -752,7 +775,8 @@ public partial class MainWindow : Window
             await RunWithProgressAsync(async (progress, ct) =>
             {
                 var segments = Segments.Select(r => r.ToSegment()).ToList();
-                await RunSelectedCutModeAsync(_videoPath, segments, outputPath, hybridTolerance, progress, ct);
+                var actualKeptSegments = await RunSelectedCutModeAsync(_videoPath, segments, outputPath, hybridTolerance, progress, ct);
+                RecomputeCutMapFromActual(actualKeptSegments);
             }, "Cutting...");
 
             Log($"Done. Saved to {outputPath}");
@@ -774,8 +798,12 @@ public partial class MainWindow : Window
     }
 
     // Runs whichever cut mode is currently selected in the radio group. Shared by the
-    // single-file Cut button and the batch pipeline so they can't drift out of sync.
-    private async Task RunSelectedCutModeAsync(
+    // single-file Cut button and the batch pipeline so they can't drift out of sync. Returns
+    // the kept-segment boundaries actually used to produce the output — for Fast/Hybrid mode
+    // this can differ from the input `segments` (starts snap to the nearest keyframe, sometimes
+    // by several seconds), so anything computing where a cut lands in the finished file needs
+    // this return value, not the segments that were passed in.
+    private async Task<List<Segment>> RunSelectedCutModeAsync(
         string videoPath, List<Segment> segments, string outputPath, double hybridTolerance,
         IProgress<double>? progress, CancellationToken ct)
     {
@@ -783,20 +811,22 @@ public partial class MainWindow : Window
         {
             Log("Cutting — stream copy, snapping to keyframes...");
             var keyframes = await Ffmpeg.GetKeyframeTimestampsAsync(videoPath, ct);
-            await Cutter.FastCutAsync(videoPath, segments, keyframes, outputPath, progress, ct);
+            var (_, _, actualSegments) = await Cutter.FastCutAsync(videoPath, segments, keyframes, outputPath, progress, ct);
+            return actualSegments;
         }
         else if (HybridCutRadio.IsChecked == true)
         {
             Log($"Cutting — hybrid, snapping cuts within {hybridTolerance:F1}s of a keyframe...");
             var keyframes = await Ffmpeg.GetKeyframeTimestampsAsync(videoPath, ct);
-            var (copied, reencoded) = await Cutter.HybridCutAsync(
+            var (copied, reencoded, actualSegments) = await Cutter.HybridCutAsync(
                 videoPath, segments, keyframes, hybridTolerance, _nvencAvailable, outputPath, progress, ct);
             Log($"{copied} segment(s) stream-copied, {reencoded} re-encoded.");
+            return actualSegments;
         }
         else
         {
             Log($"Cutting — re-encoding with {(_nvencAvailable ? "NVENC" : "libx264")}, this can take a while...");
-            await Cutter.CutAsync(videoPath, segments, outputPath, _nvencAvailable, progress, ct);
+            return await Cutter.CutAsync(videoPath, segments, outputPath, _nvencAvailable, progress, ct);
         }
     }
 
@@ -1143,7 +1173,6 @@ public partial class MainWindow : Window
                         Log($"{row.RelativePath}: strategy={strategyLabel}, {segments.Count} segment(s), " +
                             $"removing {TimeSpan.FromSeconds(commercialTotal):hh\\:mm\\:ss} of {TimeSpan.FromSeconds(duration):hh\\:mm\\:ss} " +
                             $"(keeping {TimeSpan.FromSeconds(programTotal):hh\\:mm\\:ss}).");
-                        LogCutMap(row.RelativePath, segments);
                         // Same chart Step 3 draws for a single video, reused here so the batch
                         // grid isn't the only feedback while working unattended through a folder —
                         // it's the most useful signal for spotting a bad file at a glance.
@@ -1157,7 +1186,10 @@ public partial class MainWindow : Window
                         row.Status = "Cutting";
                         var sourceDir = Path.GetDirectoryName(row.FullPath)!;
                         var tempOutputPath = Path.Combine(LocalPaths.GetWorkDir(row.FullPath), "batch_cut.mp4");
-                        await RunSelectedCutModeAsync(row.FullPath, segments, tempOutputPath, hybridTolerance, progress, ct);
+                        var actualKeptSegments = await RunSelectedCutModeAsync(row.FullPath, segments, tempOutputPath, hybridTolerance, progress, ct);
+                        // Logged from what was actually cut (post-snap for Fast/Hybrid mode), not
+                        // the pre-cut analyzed segments — see LogCutMap for why that distinction matters.
+                        LogCutMap(row.RelativePath, actualKeptSegments);
 
                         var originalsDir = Path.Combine(sourceDir, "originals");
                         Directory.CreateDirectory(originalsDir);
