@@ -56,7 +56,6 @@ public partial class MainWindow : Window
 
         _settings = SettingsStore.Load();
         ApplySettingsToUi(_settings);
-        CutMode_Changed(this, new RoutedEventArgs());
 
         Closing += (_, _) => SaveSettingsFromUi();
     }
@@ -66,20 +65,9 @@ public partial class MainWindow : Window
         IntervalBox.Text          = s.IntervalSeconds.ToString(CultureInfo.InvariantCulture);
         AdUnitSecondsBox.Text     = s.AdUnitSeconds.ToString(CultureInfo.InvariantCulture);
         MinBreakSecondsBox.Text   = s.MinBreakSeconds.ToString(CultureInfo.InvariantCulture);
-        RefineTransitionsCheckBox.IsChecked = s.RefineTransitions;
-        MaxNudgeSecondsBox.Text   = s.MaxNudgeSeconds.ToString(CultureInfo.InvariantCulture);
-        HybridToleranceBox.Text   = s.HybridToleranceSeconds.ToString(CultureInfo.InvariantCulture);
         if (s.ExpectedLengthMinutes is { } expectedLength) ExpectedLengthBox.Text = expectedLength.ToString(CultureInfo.InvariantCulture);
-        if (s.ManualDip is { } manualDipSetting) AdaptiveDipBox.Text = manualDipSetting.ToString(CultureInfo.InvariantCulture);
         MaxPromoSecondsBox.Text = s.MaxPromoSeconds.ToString(CultureInfo.InvariantCulture);
         FavorKeepingProgramCheckBox.IsChecked = s.FavorKeepingProgram;
-
-        switch (s.CutMode)
-        {
-            case "Fast":   FastCutRadio.IsChecked   = true; break;
-            case "Hybrid": HybridCutRadio.IsChecked = true; break;
-            default:       ExactCutRadio.IsChecked  = true; break;
-        }
     }
 
     private void SaveSettingsFromUi()
@@ -87,19 +75,12 @@ public partial class MainWindow : Window
         double.TryParse(IntervalBox.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out var interval);
         double.TryParse(AdUnitSecondsBox.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out var adUnit);
         double.TryParse(MinBreakSecondsBox.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out var minBreak);
-        double.TryParse(MaxNudgeSecondsBox.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out var maxNudge);
-        double.TryParse(HybridToleranceBox.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out var hybridTol);
 
         _settings.IntervalSeconds       = interval > 0 ? interval : _settings.IntervalSeconds;
         _settings.AdUnitSeconds         = adUnit > 0 ? adUnit : _settings.AdUnitSeconds;
         _settings.MinBreakSeconds       = minBreak >= 0 ? minBreak : _settings.MinBreakSeconds;
-        _settings.RefineTransitions     = RefineTransitionsCheckBox.IsChecked == true;
-        _settings.MaxNudgeSeconds       = maxNudge >= 0 ? maxNudge : _settings.MaxNudgeSeconds;
-        _settings.HybridToleranceSeconds = hybridTol >= 0 ? hybridTol : _settings.HybridToleranceSeconds;
-        _settings.CutMode = FastCutRadio.IsChecked == true ? "Fast" : HybridCutRadio.IsChecked == true ? "Hybrid" : "Exact";
 
         _settings.ExpectedLengthMinutes = double.TryParse(ExpectedLengthBox.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out var expectedLength) ? expectedLength : null;
-        _settings.ManualDip             = double.TryParse(AdaptiveDipBox.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out var manualDipValue) ? manualDipValue : null;
         if (double.TryParse(MaxPromoSecondsBox.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out var maxPromo) && maxPromo > 0)
             _settings.MaxPromoSeconds = maxPromo;
         _settings.FavorKeepingProgram   = FavorKeepingProgramCheckBox.IsChecked == true;
@@ -435,28 +416,21 @@ public partial class MainWindow : Window
             return;
         }
 
-        var manualDip = 0.0;
-        var hasManualDip = double.TryParse(AdaptiveDipBox.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out manualDip);
-        var hasExpectedLength  = double.TryParse(ExpectedLengthBox.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out var expectedMinutes);
+        // Black/silence refinement is always on (nudges each cut onto the nearest black/silent
+        // dip so the fade-to-black bumper stays with the program, not the ad) — this is what the
+        // safe default dip below relies on, and it's been the recommended setting for every
+        // episode tested, so there's no real reason to ever turn it off.
+        const bool refineTransitions = true;
+        const double maxNudgeSeconds = 6.0;
 
-        if (!hasManualDip && !hasExpectedLength)
-        {
-            // Neither field is required: with corroboration (the bumper-evidence checks, not the
-            // raw threshold) on, a small fixed dip already gets excellent results regardless of
-            // the specific recording — see Analyzer.SafeDefaultDip. Only fall back to demanding
-            // an input when there's no corroboration evidence to lean on.
-            if (RefineTransitionsCheckBox.IsChecked == true)
-            {
-                manualDip = Analyzer.SafeDefaultDip;
-                hasManualDip = true;
-                Log($"No expected length or manual dip given — using the safe default ({Analyzer.SafeDefaultDip:F2}) since black/silence refinement is on.");
-            }
-            else
-            {
-                Log("Enter either an expected program length or a manual max-dip value.");
-                return;
-            }
-        }
+        var hasExpectedLength = double.TryParse(ExpectedLengthBox.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out var expectedMinutes);
+        // With corroboration (the bumper-evidence checks, not the raw threshold) always on, a
+        // small fixed dip already gets excellent results regardless of the specific recording —
+        // see Analyzer.SafeDefaultDip. Only used when there's no expected length to auto-tune against.
+        var manualDip = Analyzer.SafeDefaultDip;
+        if (!hasExpectedLength)
+            Log($"No expected length given — using the safe default dip ({Analyzer.SafeDefaultDip:F2}) with black/silence refinement.");
+
         if (!double.TryParse(AdUnitSecondsBox.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out var adUnitSeconds) || adUnitSeconds <= 0)
         {
             Log("Enter a valid ad unit length.");
@@ -465,14 +439,6 @@ public partial class MainWindow : Window
         if (!double.TryParse(MinBreakSecondsBox.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out var minBreakSeconds) || minBreakSeconds < 0)
         {
             Log("Enter a valid minimum break length.");
-            return;
-        }
-        var refineTransitions = RefineTransitionsCheckBox.IsChecked == true;
-        var maxNudgeSeconds = 0.0;
-        if (refineTransitions &&
-            (!double.TryParse(MaxNudgeSecondsBox.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out maxNudgeSeconds) || maxNudgeSeconds < 0))
-        {
-            Log("Enter a valid max nudge (seconds) for transition refinement.");
             return;
         }
         var favorKeepingProgram = FavorKeepingProgramCheckBox.IsChecked == true;
@@ -750,17 +716,6 @@ public partial class MainWindow : Window
         if (dlg.ShowDialog(this) == true) OutputPathBox.Text = dlg.FileName;
     }
 
-    private void CutMode_Changed(object sender, RoutedEventArgs e)
-    {
-        if (CutModeInfoText is null) return; // fires during InitializeComponent before the field exists
-        HybridToleranceBox.IsEnabled = HybridCutRadio.IsChecked == true;
-        CutModeInfoText.Text = FastCutRadio.IsChecked == true
-            ? "No re-encoding — every cut snaps to the nearest preceding keyframe. Fastest, but may keep a couple of seconds of adjacent commercial."
-            : HybridCutRadio.IsChecked == true
-                ? "Cuts within the tolerance snap to a keyframe (fast); cuts farther away are re-encoded precisely. Good middle ground."
-                : "Every cut is re-encoded to land exactly on the analyzed boundary. Slowest, frame-accurate.";
-    }
-
     private async void Cut_Click(object sender, RoutedEventArgs e)
     {
         if (_videoPath is null) return;
@@ -771,21 +726,13 @@ public partial class MainWindow : Window
             return;
         }
 
-        double hybridTolerance = 0;
-        if (HybridCutRadio.IsChecked == true &&
-            !double.TryParse(HybridToleranceBox.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out hybridTolerance))
-        {
-            Log("Enter a valid snap tolerance (seconds) for hybrid cut.");
-            return;
-        }
-
         CutButton.IsEnabled = false;
         try
         {
             await RunWithProgressAsync(async (progress, ct) =>
             {
                 var segments = Segments.Select(r => r.ToSegment()).ToList();
-                var actualKeptSegments = await RunSelectedCutModeAsync(_videoPath, segments, outputPath, hybridTolerance, progress, ct);
+                var actualKeptSegments = await RunSelectedCutModeAsync(_videoPath, segments, outputPath, progress, ct);
                 RecomputeCutMapFromActual(actualKeptSegments);
             }, "Cutting...");
 
@@ -807,37 +754,17 @@ public partial class MainWindow : Window
         }
     }
 
-    // Runs whichever cut mode is currently selected in the radio group. Shared by the
-    // single-file Cut button and the batch pipeline so they can't drift out of sync. Returns
-    // the kept-segment boundaries actually used to produce the output — for Fast/Hybrid mode
-    // this can differ from the input `segments` (starts snap to the nearest keyframe, sometimes
-    // by several seconds), so anything computing where a cut lands in the finished file needs
-    // this return value, not the segments that were passed in.
+    // Shared by the single-file Cut button and the batch pipeline so they can't drift out of
+    // sync. Exact mode only — always re-encodes to land precisely on the analyzed boundary.
+    // Returns the kept-segment boundaries actually used to produce the output (identical to the
+    // input in Exact mode, but kept as a return value for parity with what the cut-map logging
+    // needs).
     private async Task<List<Segment>> RunSelectedCutModeAsync(
-        string videoPath, List<Segment> segments, string outputPath, double hybridTolerance,
+        string videoPath, List<Segment> segments, string outputPath,
         IProgress<double>? progress, CancellationToken ct)
     {
-        if (FastCutRadio.IsChecked == true)
-        {
-            Log("Cutting — stream copy, snapping to keyframes...");
-            var keyframes = await Ffmpeg.GetKeyframeTimestampsAsync(videoPath, ct);
-            var (_, _, actualSegments) = await Cutter.FastCutAsync(videoPath, segments, keyframes, outputPath, progress, ct);
-            return actualSegments;
-        }
-        else if (HybridCutRadio.IsChecked == true)
-        {
-            Log($"Cutting — hybrid, snapping cuts within {hybridTolerance:F1}s of a keyframe...");
-            var keyframes = await Ffmpeg.GetKeyframeTimestampsAsync(videoPath, ct);
-            var (copied, reencoded, actualSegments) = await Cutter.HybridCutAsync(
-                videoPath, segments, keyframes, hybridTolerance, _nvencAvailable, outputPath, progress, ct);
-            Log($"{copied} segment(s) stream-copied, {reencoded} re-encoded.");
-            return actualSegments;
-        }
-        else
-        {
-            Log($"Cutting — re-encoding with {(_nvencAvailable ? "NVENC" : "libx264")}, this can take a while...");
-            return await Cutter.CutAsync(videoPath, segments, outputPath, _nvencAvailable, progress, ct);
-        }
+        Log($"Cutting — re-encoding with {(_nvencAvailable ? "NVENC" : "libx264")}, this can take a while...");
+        return await Cutter.CutAsync(videoPath, segments, outputPath, _nvencAvailable, progress, ct);
     }
 
     private static readonly string[] VideoExtensions = { ".mp4", ".mkv", ".ts", ".mts", ".m2ts", ".avi" };
@@ -1002,25 +929,16 @@ public partial class MainWindow : Window
             return;
         }
 
-        var manualDip = 0.0;
-        var hasManualDip = double.TryParse(AdaptiveDipBox.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out manualDip);
-        var hasExpectedLength  = double.TryParse(ExpectedLengthBox.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out var expectedMinutes);
-        if (!hasManualDip && !hasExpectedLength)
-        {
-            if (RefineTransitionsCheckBox.IsChecked == true)
-            {
-                manualDip = Analyzer.SafeDefaultDip;
-                hasManualDip = true;
-                Log($"No expected length or manual dip given — using the safe default ({Analyzer.SafeDefaultDip:F2}) since black/silence refinement is on. " +
-                    "Without an expected length, batch skips the auto-strategy selection and per-recording signal-quality tuning entirely — " +
-                    "results will likely be far more conservative (more ads left in) than with one set. Set Expected program length (step 3) for accurate results.");
-            }
-            else
-            {
-                Log("Enter either an expected program length or a manual max-dip value (step 3).");
-                return;
-            }
-        }
+        const bool refineTransitions = true;
+        const double maxNudgeSeconds = 6.0;
+
+        var hasExpectedLength = double.TryParse(ExpectedLengthBox.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out var expectedMinutes);
+        var manualDip = Analyzer.SafeDefaultDip;
+        if (!hasExpectedLength)
+            Log($"No expected length given — using the safe default dip ({Analyzer.SafeDefaultDip:F2}). " +
+                "Without an expected length, batch skips the auto-strategy selection and per-recording signal-quality tuning entirely — " +
+                "results will likely be far more conservative (more ads left in) than with one set. Set Expected program length (step 3) for accurate results.");
+
         if (!double.TryParse(AdUnitSecondsBox.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out var adUnitSeconds) || adUnitSeconds <= 0)
         {
             Log("Enter a valid ad unit length (step 3).");
@@ -1031,14 +949,6 @@ public partial class MainWindow : Window
             Log("Enter a valid minimum break length (step 3).");
             return;
         }
-        var refineTransitions = RefineTransitionsCheckBox.IsChecked == true;
-        var maxNudgeSeconds = 0.0;
-        if (refineTransitions &&
-            (!double.TryParse(MaxNudgeSecondsBox.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out maxNudgeSeconds) || maxNudgeSeconds < 0))
-        {
-            Log("Enter a valid max nudge (seconds) for transition refinement.");
-            return;
-        }
         var favorKeepingProgram = FavorKeepingProgramCheckBox.IsChecked == true;
         const bool trimEdgePromos = true; // always-on: a no-op when it can't find evidence, so there's nothing for a user toggle to usefully turn off
         var maxPromoSeconds = 90.0;
@@ -1046,14 +956,6 @@ public partial class MainWindow : Window
             (!double.TryParse(MaxPromoSecondsBox.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out maxPromoSeconds) || maxPromoSeconds <= 0))
         {
             Log("Enter a valid max promo length (seconds).");
-            return;
-        }
-
-        double hybridTolerance = 0;
-        if (HybridCutRadio.IsChecked == true &&
-            !double.TryParse(HybridToleranceBox.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out hybridTolerance))
-        {
-            Log("Enter a valid snap tolerance (seconds) for hybrid cut.");
             return;
         }
 
@@ -1206,9 +1108,9 @@ public partial class MainWindow : Window
                         row.Status = "Cutting";
                         var sourceDir = Path.GetDirectoryName(row.FullPath)!;
                         var tempOutputPath = Path.Combine(LocalPaths.GetWorkDir(row.FullPath), "batch_cut.mp4");
-                        var actualKeptSegments = await RunSelectedCutModeAsync(row.FullPath, segments, tempOutputPath, hybridTolerance, progress, ct);
-                        // Logged from what was actually cut (post-snap for Fast/Hybrid mode), not
-                        // the pre-cut analyzed segments — see LogCutMap for why that distinction matters.
+                        var actualKeptSegments = await RunSelectedCutModeAsync(row.FullPath, segments, tempOutputPath, progress, ct);
+                        // Logged from what was actually cut, not the pre-cut analyzed segments —
+                        // see LogCutMap for why that distinction matters.
                         LogCutMap(row.RelativePath, actualKeptSegments);
 
                         var originalsDir = Path.Combine(sourceDir, "originals");

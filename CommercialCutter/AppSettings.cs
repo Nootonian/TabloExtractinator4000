@@ -8,12 +8,7 @@ public class AppSettings
     public double IntervalSeconds { get; set; } = 1.0;
     public double AdUnitSeconds { get; set; } = 15.0;
     public double MinBreakSeconds { get; set; } = 59.0;
-    public bool RefineTransitions { get; set; } = true;
-    public double MaxNudgeSeconds { get; set; } = 6.0;
-    public string CutMode { get; set; } = "Exact"; // "Fast", "Hybrid", or "Exact"
-    public double HybridToleranceSeconds { get; set; } = 3.0;
     public double? ExpectedLengthMinutes { get; set; }
-    public double? ManualDip { get; set; }
     public double MaxPromoSeconds { get; set; } = 90.0;
     public bool FavorKeepingProgram { get; set; } = true;
     public string? LastVideoFolder { get; set; }

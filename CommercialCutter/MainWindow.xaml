@@ -244,11 +244,7 @@
                 <TextBox x:Name="ExpectedLengthBox" DockPanel.Dock="Left" Width="60" Text="" VerticalContentAlignment="Center" />
             </DockPanel>
             <TextBlock TextWrapping="Wrap" Foreground="{StaticResource MutedFg}" Margin="0,0,0,8"
-                       Text="A single fixed similarity cutoff assumes the logo-present baseline never drifts across the episode — local adaptive mode classifies each moment relative to a rolling local baseline instead, and is the better default in almost every case. When a target program length is set below, this automatically tries both strategies and keeps whichever one separates real breaks from program more cleanly for this specific recording — no need to pick by hand. Without a target length, it falls back to adaptive mode using the manual dip below." />
-            <DockPanel x:Name="AdaptiveModePanel" Margin="0,0,0,8" LastChildFill="False">
-                <TextBlock DockPanel.Dock="Left" Text="Max dip from local baseline (optional — leave blank for the default):" VerticalAlignment="Center" Margin="0,0,8,0" />
-                <TextBox x:Name="AdaptiveDipBox" DockPanel.Dock="Left" Width="60" Text="" VerticalContentAlignment="Center" Margin="0,0,16,0" />
-            </DockPanel>
+                       Text="A single fixed similarity cutoff assumes the logo-present baseline never drifts across the episode — local adaptive mode classifies each moment relative to a rolling local baseline instead, and is the better default in almost every case. When a target program length is set below, this automatically tries both strategies and keeps whichever one separates real breaks from program more cleanly for this specific recording — no need to pick by hand. Without a target length, it falls back to a built-in safe default automatically. Cuts are always refined to the nearest black/silence dip so the full fade-to-black/fade-up-from-black bumper stays with the program, not the ad." />
             <TextBlock TextWrapping="Wrap" Foreground="{StaticResource MutedFg}" Margin="0,0,0,8"
                        Text="Commercial breaks are built from 15s/30s ad slots, so detected break lengths are rounded to the nearest ad-unit multiple below — this cleans up noisy boundary detection. Breaks shorter than the minimum are treated as false positives and dropped. Real breaks are almost always 2+ back-to-back spots, so 59s is a reasonable floor — anything shorter is more likely a misdetection than an actual single-spot break." />
             <DockPanel Margin="0,0,0,8" LastChildFill="False">
@@ -256,13 +252,6 @@
                 <TextBox x:Name="AdUnitSecondsBox" DockPanel.Dock="Left" Width="60" Text="15" VerticalContentAlignment="Center" Margin="0,0,16,0" />
                 <TextBlock DockPanel.Dock="Left" Text="Minimum break length (s):" VerticalAlignment="Center" Margin="0,0,8,0" />
                 <TextBox x:Name="MinBreakSecondsBox" DockPanel.Dock="Left" Width="60" Text="59" VerticalContentAlignment="Center" />
-            </DockPanel>
-            <TextBlock TextWrapping="Wrap" Foreground="{StaticResource MutedFg}" Margin="0,0,0,8"
-                       Text="The logo signal alone can land mid-fade. With this on (recommended — also enables black-bridge detection for breaks where the bug stays on screen the whole time, and is what the safe default dip above relies on), each cut point nudges onto the nearest black (or, failing that, silent) dip within the tolerance below, so the full fade-to-black/fade-up-from-black bumper stays with the program, not the ad. Requires an extra full decode pass. The default of 6s is fine for nearly everything — it only needs to comfortably cover the length of a typical fade, not the length of the break itself; raise it only if you see a cut consistently landing a few seconds short of a clean black frame." />
-            <DockPanel Margin="0,0,0,8" LastChildFill="False">
-                <CheckBox x:Name="RefineTransitionsCheckBox" DockPanel.Dock="Left" Content="Refine cuts to black/silence dips" IsChecked="True" Margin="0,0,16,0" />
-                <TextBlock DockPanel.Dock="Left" Text="Max nudge (s):" VerticalAlignment="Center" Margin="0,0,8,0" />
-                <TextBox x:Name="MaxNudgeSecondsBox" DockPanel.Dock="Left" Width="60" Text="6" VerticalContentAlignment="Center" />
             </DockPanel>
             <TextBlock TextWrapping="Wrap" Foreground="{StaticResource MutedFg}" Margin="0,0,0,8"
                        Text="A network's own promos for its other shows usually keep that network's bug visible the whole time — so logo-absence can't see them the way it sees a real commercial. This always looks for a black/silent cut near the very start/end of the recording instead, independent of the logo signal, and trims up to it if found — it's a no-op if it can't find one, so there's nothing to turn off." />
@@ -329,14 +318,6 @@
                 <TextBlock DockPanel.Dock="Left" Text="Output file:" VerticalAlignment="Center" Margin="0,0,8,0" />
                 <TextBox x:Name="OutputPathBox" Margin="0,0,8,0" VerticalContentAlignment="Center" />
             </DockPanel>
-            <TextBlock Text="Cut mode:" Margin="0,0,0,4" />
-            <DockPanel Margin="0,0,0,8" LastChildFill="False">
-                <RadioButton x:Name="FastCutRadio" DockPanel.Dock="Left" GroupName="CutMode" Content="Fast (stream copy)" Checked="CutMode_Changed" />
-                <RadioButton x:Name="HybridCutRadio" DockPanel.Dock="Left" GroupName="CutMode" Content="Hybrid, snap within (s):" Checked="CutMode_Changed" />
-                <TextBox x:Name="HybridToleranceBox" DockPanel.Dock="Left" Width="50" Text="3" VerticalContentAlignment="Center" Margin="0,0,16,0" />
-                <RadioButton x:Name="ExactCutRadio" DockPanel.Dock="Left" GroupName="CutMode" Content="Exact (always re-encode)" IsChecked="True" Checked="CutMode_Changed" />
-            </DockPanel>
-            <TextBlock x:Name="CutModeInfoText" Foreground="{StaticResource MutedFg}" TextWrapping="Wrap" Margin="0,0,0,8" />
             <DockPanel Margin="0,0,0,8" LastChildFill="False">
                 <Button x:Name="CutButton" DockPanel.Dock="Left" Content="Cut Video" Width="160" HorizontalAlignment="Left"
                         Click="Cut_Click" IsEnabled="False" />
