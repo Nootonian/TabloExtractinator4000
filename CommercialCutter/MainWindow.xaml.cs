@@ -1052,84 +1052,127 @@ public partial class MainWindow : Window
                         }
 
                         row.Status = "Analyzing";
-                        var scores = await Task.Run(() => Analyzer.ScoreThumbnails(thumbsDir, config.ReferenceImagePath, interval), ct);
-                        List<Segment> segments;
-                        double[] batchCutoff;
-                        string strategyLabel;
-                        var batchBaseline = Analyzer.ComputeLocalBaseline(scores, interval, Analyzer.LocalWindowSeconds);
-                        if (hasExpectedLength)
-                        {
-                            var (found, threshold, isAdaptiveResult, _, keptSeconds, usedFallback) = Analyzer.SelectBestThresholdStrategyValidated(
-                                scores, interval, expectedMinutes * 60.0, Analyzer.LocalWindowSeconds, adUnitSeconds, minBreakSeconds, black, silence, maxNudgeSeconds,
-                                favorKeepingProgram: favorKeepingProgram, sceneChangeTimes: sceneChanges);
-                            var lengthDeltaFraction = (keptSeconds - expectedMinutes * 60.0) / (expectedMinutes * 60.0);
-                            Log($"{row.RelativePath}: kept {TimeSpan.FromSeconds(keptSeconds):hh\\:mm\\:ss} of a {expectedMinutes:F0}-minute target " +
-                                $"({(lengthDeltaFraction >= 0 ? "+" : "")}{lengthDeltaFraction:P1}).");
-                            // Not a hard gate here — this measurement is still before trim-promo and
-                            // scene-density, both of which can only shrink the break count further.
-                            // The real pass/fail check runs once the segments are truly final, below.
-                            if (usedFallback)
-                                Log($"{row.RelativePath}: primary strategy failed length/fragmentation validation — fell back to the other strategy.");
-                            segments = found;
-                            batchCutoff = isAdaptiveResult
-                                ? batchBaseline.Select(b => b - threshold).ToArray()
-                                : Enumerable.Repeat(threshold, scores.Count).ToArray();
-                            strategyLabel = isAdaptiveResult ? $"adaptive (dip {threshold:F3})" : $"absolute (cutoff {threshold:F3})";
-                        }
-                        else
-                        {
-                            segments = Analyzer.BuildSegmentsAdaptive(scores, interval, manualDip, Analyzer.LocalWindowSeconds, adUnitSeconds, minBreakSeconds);
-                            batchCutoff = batchBaseline.Select(b => b - manualDip).ToArray();
-                            strategyLabel = $"manual dip {manualDip:F3} (no expected length set — skipped auto-strategy and signal-quality tuning)";
-                        }
 
-                        if (refineTransitions && black is not null && silence is not null && !hasExpectedLength)
+                        // The crop *position* is trusted as-is (confirmed once on a representative
+                        // episode and reused across the whole folder — stable within a show/
+                        // channel), but the reference *frame* — what the logo looks like when
+                        // present — doesn't always generalize from the episode it was drawn on to
+                        // every other episode in the batch. When the shared reference produces a
+                        // result that fails final validation, that's retried against reference
+                        // frames picked fresh from this recording's own footage (cheap: only the
+                        // reference crop + rescoring changes, not the catalog/black/silence/scene
+                        // scans) before giving up — see LogoDetector.PickReferenceFrameCandidatesAsync.
+                        async Task<(bool Passed, List<Segment> Segments, double[] BatchCutoff, string StrategyLabel,
+                            (bool Passed, double KeptSeconds, int BreakCount)? FinalCheck, List<SampleScore> Scores)> TryAnalyzeAsync(string referenceImagePath, string attemptLabel)
                         {
-                            segments = Analyzer.ValidateBreaksAgainstBumpers(segments, black, silence);
-                            segments = Analyzer.RefineBoundariesWithBlackAndSilence(segments, black, silence, maxNudgeSeconds);
-                        }
+                            var scores = await Task.Run(() => Analyzer.ScoreThumbnails(thumbsDir, referenceImagePath, interval), ct);
+                            List<Segment> segments;
+                            double[] batchCutoff;
+                            string strategyLabel;
+                            var batchBaseline = Analyzer.ComputeLocalBaseline(scores, interval, Analyzer.LocalWindowSeconds);
+                            if (hasExpectedLength)
+                            {
+                                var (found, threshold, isAdaptiveResult, _, keptSeconds, usedFallback) = Analyzer.SelectBestThresholdStrategyValidated(
+                                    scores, interval, expectedMinutes * 60.0, Analyzer.LocalWindowSeconds, adUnitSeconds, minBreakSeconds, black, silence, maxNudgeSeconds,
+                                    favorKeepingProgram: favorKeepingProgram, sceneChangeTimes: sceneChanges);
+                                var lengthDeltaFraction = (keptSeconds - expectedMinutes * 60.0) / (expectedMinutes * 60.0);
+                                Log($"{row.RelativePath}: [{attemptLabel}] kept {TimeSpan.FromSeconds(keptSeconds):hh\\:mm\\:ss} of a {expectedMinutes:F0}-minute target " +
+                                    $"({(lengthDeltaFraction >= 0 ? "+" : "")}{lengthDeltaFraction:P1}).");
+                                // Not a hard gate here — this measurement is still before trim-promo and
+                                // scene-density, both of which can only shrink the break count further.
+                                // The real pass/fail check runs once the segments are truly final, below.
+                                if (usedFallback)
+                                    Log($"{row.RelativePath}: primary strategy failed length/fragmentation validation — fell back to the other strategy.");
+                                segments = found;
+                                batchCutoff = isAdaptiveResult
+                                    ? batchBaseline.Select(b => b - threshold).ToArray()
+                                    : Enumerable.Repeat(threshold, scores.Count).ToArray();
+                                strategyLabel = isAdaptiveResult ? $"adaptive (dip {threshold:F3})" : $"absolute (cutoff {threshold:F3})";
+                            }
+                            else
+                            {
+                                segments = Analyzer.BuildSegmentsAdaptive(scores, interval, manualDip, Analyzer.LocalWindowSeconds, adUnitSeconds, minBreakSeconds);
+                                batchCutoff = batchBaseline.Select(b => b - manualDip).ToArray();
+                                strategyLabel = $"manual dip {manualDip:F3} (no expected length set — skipped auto-strategy and signal-quality tuning)";
+                            }
 
-                        // The hasExpectedLength path above already did its own bridging and
-                        // sustained-absence merge internally, using a fraction it measured
-                        // directly against this recording's own signal — redoing it here with a
-                        // flat default could only ever loosen that (merging is additive, never
-                        // subtractive), silently undoing the caution it just calculated.
-                        if (refineTransitions && black is not null && !hasExpectedLength)
-                        {
-                            var bridgeBaseline = Analyzer.ComputeLocalBaseline(scores, interval, Analyzer.LocalWindowSeconds);
-                            var bridged = favorKeepingProgram
-                        ? Analyzer.FindBlackBridgedBreaks(black, scores, bridgeBaseline, minAbsentFraction: Analyzer.FavorProgramAbsentFraction)
-                        : Analyzer.FindBlackBridgedBreaks(black, scores, bridgeBaseline);
-                            segments = Analyzer.MergeBlackBridgedBreaks(segments, bridged);
+                            if (refineTransitions && black is not null && silence is not null && !hasExpectedLength)
+                            {
+                                segments = Analyzer.ValidateBreaksAgainstBumpers(segments, black, silence);
+                                segments = Analyzer.RefineBoundariesWithBlackAndSilence(segments, black, silence, maxNudgeSeconds);
+                            }
+
+                            // The hasExpectedLength path above already did its own bridging and
+                            // sustained-absence merge internally, using a fraction it measured
+                            // directly against this recording's own signal — redoing it here with a
+                            // flat default could only ever loosen that (merging is additive, never
+                            // subtractive), silently undoing the caution it just calculated.
+                            if (refineTransitions && black is not null && !hasExpectedLength)
+                            {
+                                var bridgeBaseline = Analyzer.ComputeLocalBaseline(scores, interval, Analyzer.LocalWindowSeconds);
+                                var bridged = favorKeepingProgram
+                            ? Analyzer.FindBlackBridgedBreaks(black, scores, bridgeBaseline, minAbsentFraction: Analyzer.FavorProgramAbsentFraction)
+                            : Analyzer.FindBlackBridgedBreaks(black, scores, bridgeBaseline);
+                                segments = Analyzer.MergeBlackBridgedBreaks(segments, bridged);
+
+                                if (sceneChanges is not null)
+                                {
+                                    var sceneBridged = favorKeepingProgram
+                                        ? Analyzer.FindSceneChangeBridgedBreaks(black, sceneChanges, scores, bridgeBaseline, minAbsentFraction: Analyzer.FavorProgramAbsentFraction)
+                                        : Analyzer.FindSceneChangeBridgedBreaks(black, sceneChanges, scores, bridgeBaseline);
+                                    segments = Analyzer.MergeBlackBridgedBreaks(segments, sceneBridged);
+                                }
+
+                                var sustainedAbsence = favorKeepingProgram
+                                    ? Analyzer.FindSustainedAbsenceBreaks(scores, batchCutoff, interval, black, silence, minAbsentFraction: Analyzer.FavorProgramSustainedAbsenceFraction)
+                                    : Analyzer.FindSustainedAbsenceBreaks(scores, batchCutoff, interval, black, silence);
+                                segments = Analyzer.MergeBlackBridgedBreaks(segments, sustainedAbsence);
+                            }
+
+                            if (trimEdgePromos && black is not null && silence is not null)
+                                segments = Analyzer.TrimLeadingTrailingPromo(segments, black, silence, maxPromoSeconds, duration);
 
                             if (sceneChanges is not null)
                             {
-                                var sceneBridged = favorKeepingProgram
-                                    ? Analyzer.FindSceneChangeBridgedBreaks(black, sceneChanges, scores, bridgeBaseline, minAbsentFraction: Analyzer.FavorProgramAbsentFraction)
-                                    : Analyzer.FindSceneChangeBridgedBreaks(black, sceneChanges, scores, bridgeBaseline);
-                                segments = Analyzer.MergeBlackBridgedBreaks(segments, sceneBridged);
+                                var beforeCommercialSec = segments.Where(s => s.IsCommercial).Sum(s => s.DurationSeconds);
+                                segments = Analyzer.RemoveHighDensityProgramSegments(segments, sceneChanges);
+                                var gained = segments.Where(s => s.IsCommercial).Sum(s => s.DurationSeconds) - beforeCommercialSec;
+                                if (gained > 0.5)
+                                    Log($"{row.RelativePath}: scene-density check reclassified {gained:F0}s as commercial (rapid-cut promo with bug up).");
                             }
 
-                            var sustainedAbsence = favorKeepingProgram
-                                ? Analyzer.FindSustainedAbsenceBreaks(scores, batchCutoff, interval, black, silence, minAbsentFraction: Analyzer.FavorProgramSustainedAbsenceFraction)
-                                : Analyzer.FindSustainedAbsenceBreaks(scores, batchCutoff, interval, black, silence);
-                            segments = Analyzer.MergeBlackBridgedBreaks(segments, sustainedAbsence);
+                            segments = Analyzer.RemoveDegenerateSegments(segments);
+                            segments = Analyzer.ExtendLastSegmentToDuration(segments, duration);
+
+                            if (!hasExpectedLength) return (true, segments, batchCutoff, strategyLabel, null, scores);
+
+                            var finalCheck = Analyzer.ValidateFinalSegments(segments, expectedMinutes * 60.0);
+                            return (finalCheck.Passed, segments, batchCutoff, strategyLabel, finalCheck, scores);
                         }
 
-                        if (trimEdgePromos && black is not null && silence is not null)
-                            segments = Analyzer.TrimLeadingTrailingPromo(segments, black, silence, maxPromoSeconds, duration);
+                        var attempt = await TryAnalyzeAsync(config.ReferenceImagePath, "shared reference frame");
+                        var triedLabels = new List<string> { "the shared reference frame (confirmed on a different episode)" };
 
-                        if (sceneChanges is not null)
+                        if (!attempt.Passed && hasExpectedLength)
                         {
-                            var beforeCommercialSec = segments.Where(s => s.IsCommercial).Sum(s => s.DurationSeconds);
-                            segments = Analyzer.RemoveHighDensityProgramSegments(segments, sceneChanges);
-                            var gained = segments.Where(s => s.IsCommercial).Sum(s => s.DurationSeconds) - beforeCommercialSec;
-                            if (gained > 0.5)
-                                Log($"{row.RelativePath}: scene-density check reclassified {gained:F0}s as commercial (rapid-cut promo with bug up).");
+                            Log($"{row.RelativePath}: shared reference frame produced a short/fragmented result " +
+                                $"({attempt.FinalCheck!.Value.BreakCount} breaks, kept {TimeSpan.FromSeconds(attempt.FinalCheck.Value.KeptSeconds):hh\\:mm\\:ss}) — " +
+                                "retrying against reference frames picked from this recording's own footage...");
+                            row.Status = "Retrying (own reference frame)";
+                            var candidates = await LogoDetector.PickReferenceFrameCandidatesAsync(row.FullPath, duration, config.Crop, candidateCount: 3, progress: progress, ct: ct);
+                            for (int i = 0; i < candidates.Count && !attempt.Passed; i++)
+                            {
+                                var candidateRefPath = Path.Combine(workDir, $"batch_retry_reference_{i}.jpg");
+                                await Cataloger.CatalogReferenceCropAsync(row.FullPath, candidates[i], config.Crop, candidateRefPath, ct);
+                                var label = $"own reference frame #{i + 1} (t={candidates[i]:F0}s)";
+                                attempt = await TryAnalyzeAsync(candidateRefPath, label);
+                                triedLabels.Add(label);
+                                if (attempt.Passed)
+                                    Log($"{row.RelativePath}: passed using {label}.");
+                            }
                         }
 
-                        segments = Analyzer.RemoveDegenerateSegments(segments);
-                        segments = Analyzer.ExtendLastSegmentToDuration(segments, duration);
+                        var (_, segments, batchCutoff, strategyLabel, finalCheckResult, scores) = attempt;
 
                         var commercialTotal = segments.Where(s => s.IsCommercial).Sum(s => s.DurationSeconds);
                         var programTotal = segments.Where(s => !s.IsCommercial).Sum(s => s.DurationSeconds);
@@ -1139,15 +1182,15 @@ public partial class MainWindow : Window
                         // The real pass/fail gate — checked against the truly final segment list
                         // (after trim-promo, scene-density, and degenerate-segment cleanup have
                         // all had their say), not the intermediate count strategy selection saw.
-                        if (hasExpectedLength)
-                        {
-                            var finalCheck = Analyzer.ValidateFinalSegments(segments, expectedMinutes * 60.0);
-                            if (!finalCheck.Passed)
-                                throw new InvalidOperationException(
-                                    $"kept program ({TimeSpan.FromSeconds(finalCheck.KeptSeconds):hh\\:mm\\:ss}) is more than {Analyzer.DefaultMaxUnderrunFraction:P0} short of the " +
-                                    $"{expectedMinutes:F0}-minute target, or too fragmented ({finalCheck.BreakCount} breaks vs. a {Analyzer.DefaultMaxReasonableBreakCount}-break sanity cap) " +
-                                    "— logo signal likely unreliable for this recording; needs manual review, not left unattended.");
-                        }
+                        // By this point every reference-frame attempt has already been made, so a
+                        // failure here means the logo signal itself is the problem, not a one-off
+                        // bad reference frame — genuinely needs a human to look at it.
+                        if (hasExpectedLength && finalCheckResult is { Passed: false } finalCheck)
+                            throw new InvalidOperationException(
+                                $"kept program ({TimeSpan.FromSeconds(finalCheck.KeptSeconds):hh\\:mm\\:ss}) is still more than {Analyzer.DefaultMaxUnderrunFraction:P0} short of the " +
+                                $"{expectedMinutes:F0}-minute target, or too fragmented ({finalCheck.BreakCount} breaks vs. a {Analyzer.DefaultMaxReasonableBreakCount}-break sanity cap), " +
+                                $"even after retrying {triedLabels.Count} reference frame(s): {string.Join("; ", triedLabels)}. " +
+                                "The logo bug itself is likely hard to see or absent in parts of this recording — needs manual review, not left unattended.");
                         // Same chart Step 3 draws for a single video, reused here so the batch
                         // grid isn't the only feedback while working unattended through a folder —
                         // it's the most useful signal for spotting a bad file at a glance.

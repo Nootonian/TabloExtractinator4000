@@ -369,4 +369,106 @@ public static class LogoDetector
             try { Directory.Delete(workDir, recursive: true); } catch { /* best-effort cleanup of a temp scratch dir */ }
         }
     }
+
+    // For batch mode: the crop position is already known and trusted (confirmed once on a
+    // representative episode, then reused across the whole folder — the position itself is stable
+    // within a show/channel), but the *reference frame* — what the logo looks like when present —
+    // doesn't always generalize from one episode to another. A frame that reads as a clean,
+    // typical rendering of the bug on the episode it was picked from can still be a slightly worse
+    // match for a different episode's specific broadcast pass, and that mismatch alone can flip a
+    // handful of borderline similarity scores across the break threshold (confirmed on a real
+    // batch run: a config drawn on "The Enemy Within" produced an extra false break on "Operation —
+    // Annihilate!" that vanished once the latter was scored against its own reference frame).
+    // Rather than always trusting a single cross-episode reference, this picks several strong
+    // reference-frame candidates *from the recording actually being analyzed*, ranked best-first,
+    // so the caller can retry against each until one produces a result that passes validation —
+    // falling back only if every attempt is exhausted.
+    public static async Task<List<double>> PickReferenceFrameCandidatesAsync(
+        string videoPath, double durationSeconds, CropRect crop, int candidateCount = 3,
+        IProgress<double>? progress = null, CancellationToken ct = default)
+    {
+        var workDir = Path.Combine(Path.GetTempPath(), "cc_refpick_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(workDir);
+        try
+        {
+            var times = Enumerable.Range(0, SampleCount)
+                .Select(i => durationSeconds * (0.15 + 0.70 * i / (SampleCount - 1)))
+                .ToList();
+
+            var samples = new float[SampleCount][];
+            for (int i = 0; i < times.Count; i++)
+            {
+                ct.ThrowIfCancellationRequested();
+                var framePath = Path.Combine(workDir, $"f{i:D3}.jpg");
+                await Cataloger.ExtractSingleFrameAsync(videoPath, times[i], framePath, ct);
+
+                using var full = await Image.LoadAsync<Rgba32>(framePath, ct);
+                using var cropped = full.Clone(x => x.Crop(new SixLabors.ImageSharp.Rectangle(crop.X, crop.Y, crop.Width, crop.Height)));
+                var pixels = new float[crop.Width * crop.Height];
+                cropped.ProcessPixelRows(accessor =>
+                {
+                    for (int y = 0; y < crop.Height; y++)
+                    {
+                        var row = accessor.GetRowSpan(y);
+                        for (int x = 0; x < crop.Width; x++)
+                        {
+                            var p = row[x];
+                            pixels[y * crop.Width + x] = (p.R + p.G + p.B) / 3.0f;
+                        }
+                    }
+                });
+                samples[i] = pixels;
+                progress?.Report(i / (double)times.Count * 100.0);
+            }
+
+            var pixelCount = crop.Width * crop.Height;
+            var median = new float[pixelCount];
+            var sampleBuffer = new float[SampleCount];
+            for (int idx = 0; idx < pixelCount; idx++)
+            {
+                for (int i = 0; i < SampleCount; i++) sampleBuffer[i] = samples[i][idx];
+                Array.Sort(sampleBuffer);
+                median[idx] = sampleBuffer[SampleCount / 2];
+            }
+
+            // Same closeness-then-sharpness ranking as AutoDetectAsync's reference-frame picker —
+            // guards against a one-off ad graphic in this same corner reading as sharper than the
+            // real (possibly translucent, softer) bug.
+            var closeness = new double[SampleCount];
+            for (int i = 0; i < SampleCount; i++)
+            {
+                double diff = 0;
+                for (int idx = 0; idx < pixelCount; idx++) diff += Math.Abs(samples[i][idx] - median[idx]);
+                closeness[i] = diff;
+            }
+            var closenessThreshold = closeness.OrderBy(v => v).ElementAt(SampleCount / 2);
+
+            var ranked = Enumerable.Range(0, SampleCount)
+                .Where(i => closeness[i] <= closenessThreshold)
+                .Select(i =>
+                {
+                    double sharpness = 0;
+                    for (int y = 1; y < crop.Height - 1; y++)
+                    for (int x = 1; x < crop.Width - 1; x++)
+                    {
+                        var idx = y * crop.Width + x;
+                        var gx = samples[i][idx + 1] - samples[i][idx - 1];
+                        var gy = samples[i][idx + crop.Width] - samples[i][idx - crop.Width];
+                        sharpness += Math.Abs(gx) + Math.Abs(gy);
+                    }
+                    return (Index: i, Sharpness: sharpness);
+                })
+                .OrderByDescending(r => r.Sharpness)
+                .Take(candidateCount)
+                .Select(r => times[r.Index])
+                .ToList();
+
+            progress?.Report(100.0);
+            return ranked;
+        }
+        finally
+        {
+            try { Directory.Delete(workDir, recursive: true); } catch { /* best-effort cleanup of a temp scratch dir */ }
+        }
+    }
 }

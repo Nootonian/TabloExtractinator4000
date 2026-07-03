@@ -2,6 +2,17 @@ using System.Globalization;
 using System.Text.Json;
 using CommercialCutter;
 
+if (args.Length >= 1 && args[0] == "--pickref")
+{
+    // usage: evaltool --pickref <video> <x> <y> <w> <h>
+    var prVideo = args[1];
+    var prCrop = new CropRect(int.Parse(args[2]), int.Parse(args[3]), int.Parse(args[4]), int.Parse(args[5]));
+    var prDuration = await Ffmpeg.GetDurationSecondsAsync(prVideo);
+    var candidates = await LogoDetector.PickReferenceFrameCandidatesAsync(prVideo, prDuration, prCrop, 3);
+    Console.WriteLine($"Candidates: {string.Join(", ", candidates.Select(c => c.ToString("F1")))}");
+    return 0;
+}
+
 if (args.Length >= 1 && args[0] == "--autodetect")
 {
     if (args.Length < 2)
