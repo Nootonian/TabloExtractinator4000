@@ -19,6 +19,11 @@ using Rectangle = System.Windows.Shapes.Rectangle;
 
 namespace CommercialCutter;
 
+// Distinguishes "the logo signal itself is unreliable for this recording, even after retrying
+// with fresh reference frames" from ordinary failures (ffmpeg errors, bad files, cancellation) —
+// batch mode uses this to offer redrawing the box only for the recordings that actually need it.
+public sealed class LogoSignalUnreliableException(string message) : InvalidOperationException(message);
+
 public partial class MainWindow : Window
 {
     private string? _videoPath;
@@ -161,12 +166,14 @@ public partial class MainWindow : Window
             InitialDirectory = _settings.LastVideoFolder ?? "",
         };
         if (dlg.ShowDialog(this) != true) return;
+        await LoadVideoAsync(dlg.FileName, SampleAtBox.Text);
+    }
 
-        // Remember whatever the user already typed before picking this file — Browse shouldn't
-        // clobber it just because a fresh default/saved value is about to be computed below.
-        var userTypedSampleAt = SampleAtBox.Text;
-
-        _videoPath = dlg.FileName;
+    // Shared by BrowseVideo_Click and the post-batch "redraw the box for what failed" flow — both
+    // need to point single-file mode (Step 1-2 controls) at a specific video the same way.
+    private async Task LoadVideoAsync(string videoPath, string? userTypedSampleAt = null)
+    {
+        _videoPath = videoPath;
         VideoPathBox.Text = _videoPath;
         VideoInfoText.Text = "Probing duration...";
 
@@ -1015,6 +1022,7 @@ public partial class MainWindow : Window
         StartBatchButton.IsEnabled = false;
         var config = ConfigStore.LoadConfig(_configPath);
         int done = 0, failed = 0;
+        var needsRepick = new List<BatchFileRow>();
 
         try
         {
@@ -1186,7 +1194,7 @@ public partial class MainWindow : Window
                         // failure here means the logo signal itself is the problem, not a one-off
                         // bad reference frame — genuinely needs a human to look at it.
                         if (hasExpectedLength && finalCheckResult is { Passed: false } finalCheck)
-                            throw new InvalidOperationException(
+                            throw new LogoSignalUnreliableException(
                                 $"kept program ({TimeSpan.FromSeconds(finalCheck.KeptSeconds):hh\\:mm\\:ss}) is still more than {Analyzer.DefaultMaxUnderrunFraction:P0} short of the " +
                                 $"{expectedMinutes:F0}-minute target, or too fragmented ({finalCheck.BreakCount} breaks vs. a {Analyzer.DefaultMaxReasonableBreakCount}-break sanity cap), " +
                                 $"even after retrying {triedLabels.Count} reference frame(s): {string.Join("; ", triedLabels)}. " +
@@ -1224,6 +1232,13 @@ public partial class MainWindow : Window
                         row.Status = "Aborted";
                         throw;
                     }
+                    catch (LogoSignalUnreliableException ex)
+                    {
+                        row.Status = $"Error: {ex.Message}";
+                        failed++;
+                        needsRepick.Add(row);
+                        Log($"{row.RelativePath} failed: {ex.Message}");
+                    }
                     catch (Exception ex)
                     {
                         row.Status = $"Error: {ex.Message}";
@@ -1243,6 +1258,31 @@ public partial class MainWindow : Window
             BatchInfoText.Text = $"Batch complete — {done} done, {failed} failed, {skipped} skipped, " +
                                   $"{BatchFiles.Count - done - failed - skipped} not reached.";
             StartBatchButton.IsEnabled = true;
+        }
+
+        // These specifically failed because the logo signal itself couldn't be matched reliably
+        // for that recording — even after batch already retried with fresh reference frames picked
+        // from the recording's own footage (see TryAnalyzeAsync above). That's exactly the case
+        // where a human redrawing the box is the fix, not a config tweak, so offer it directly
+        // instead of leaving the user to notice the "Error" rows and figure out what to do.
+        if (needsRepick.Count > 0)
+        {
+            var listText = string.Join("\n", needsRepick.Select(r => "• " + r.RelativePath));
+            var result = MessageBox.Show(this,
+                $"{needsRepick.Count} recording(s) failed because the logo bug signal couldn't be reliably matched, " +
+                $"even after retrying with fresh reference frames from their own footage:\n\n{listText}\n\n" +
+                "Draw a fresh logo box for the first one now? The rest are ticked so Start Batch will reprocess " +
+                "just this group once you're done.",
+                "Some recordings need a new logo box", MessageBoxButton.YesNo, MessageBoxImage.Warning);
+            if (result == MessageBoxResult.Yes)
+            {
+                var needsRepickSet = needsRepick.ToHashSet();
+                foreach (var row in BatchFiles) row.Included = needsRepickSet.Contains(row);
+                await LoadVideoAsync(needsRepick[0].FullPath);
+                Log($"Loaded {needsRepick[0].RelativePath} for a fresh logo box — draw or auto-detect it (step 2), " +
+                    $"confirm it, then Start Batch again to reprocess the remaining {needsRepick.Count} file(s) " +
+                    "(already limited to just this group).");
+            }
         }
     }
 }
