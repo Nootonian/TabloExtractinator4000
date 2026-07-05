@@ -135,6 +135,57 @@
         <Style TargetType="ScrollViewer">
             <Setter Property="Background" Value="{StaticResource Bg}" />
         </Style>
+        <Style TargetType="Expander">
+            <Setter Property="Foreground" Value="{StaticResource Fg}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Expander">
+                        <Border Background="{StaticResource PanelBg}" BorderBrush="{StaticResource BorderCol}" BorderThickness="1" CornerRadius="3">
+                            <DockPanel>
+                                <ToggleButton x:Name="Toggle" DockPanel.Dock="Top" IsChecked="{Binding IsExpanded, RelativeSource={RelativeSource TemplatedParent}}"
+                                              Padding="8,6" Background="Transparent" BorderThickness="0" Cursor="Hand" HorizontalContentAlignment="Stretch">
+                                    <ToggleButton.Template>
+                                        <ControlTemplate TargetType="ToggleButton">
+                                            <Border Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}">
+                                                <DockPanel>
+                                                    <Path x:Name="Arrow" DockPanel.Dock="Left" Data="M0,0 L8,5 L0,10 Z" Fill="{StaticResource Fg}"
+                                                          Width="8" Height="10" Margin="0,0,10,0" VerticalAlignment="Center"
+                                                          RenderTransformOrigin="0.5,0.5">
+                                                        <Path.RenderTransform>
+                                                            <RotateTransform Angle="0" />
+                                                        </Path.RenderTransform>
+                                                    </Path>
+                                                    <ContentPresenter Content="{TemplateBinding Content}" VerticalAlignment="Center" />
+                                                </DockPanel>
+                                            </Border>
+                                            <ControlTemplate.Triggers>
+                                                <Trigger Property="IsChecked" Value="True">
+                                                    <Setter TargetName="Arrow" Property="RenderTransform">
+                                                        <Setter.Value>
+                                                            <RotateTransform Angle="90" />
+                                                        </Setter.Value>
+                                                    </Setter>
+                                                </Trigger>
+                                                <Trigger Property="IsMouseOver" Value="True">
+                                                    <Setter Property="Background" Value="{StaticResource ControlBg}" />
+                                                </Trigger>
+                                            </ControlTemplate.Triggers>
+                                        </ControlTemplate>
+                                    </ToggleButton.Template>
+                                    <ContentPresenter ContentSource="Header" />
+                                </ToggleButton>
+                                <ContentPresenter x:Name="ExpandSite" DockPanel.Dock="Top" Visibility="Collapsed" Margin="8,0,8,8" />
+                            </DockPanel>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsExpanded" Value="True">
+                                <Setter TargetName="ExpandSite" Property="Visibility" Value="Visible" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
 
         <Style x:Key="ScrollBarLineButton" TargetType="RepeatButton">
             <Setter Property="Template">
@@ -238,7 +289,11 @@
             <TextBlock x:Name="BoxInfoText" Foreground="{StaticResource MutedFg}" Margin="0,0,0,16" />
 
             <!-- Step 3: catalog + analyze -->
-            <TextBlock Text="3. Catalog and analyze" FontWeight="Bold" FontSize="16" Margin="0,0,0,4" />
+            <Expander x:Name="Step3Expander" IsExpanded="False" Margin="0,0,0,8">
+                <Expander.Header>
+                    <TextBlock Text="3. Catalog and analyze" FontWeight="Bold" FontSize="16" />
+                </Expander.Header>
+            <StackPanel Margin="0,8,0,0">
             <TextBlock TextWrapping="Wrap" Foreground="{StaticResource MutedFg}" Margin="0,0,0,8"
                        Text="Samples the logo spot every N seconds. You can leave Expected program length blank — with Local adaptive mode and Refine cuts (below) both on, a safe built-in default is used automatically and doesn't need per-video tuning. Only fill this in if you already know the real length (e.g. from having cut this exact episode by hand before) and want a sanity check against it." />
             <DockPanel Margin="0,0,0,8" LastChildFill="False">
@@ -279,9 +334,15 @@
             <Border Background="{StaticResource PanelBg}" BorderBrush="{StaticResource BorderCol}" BorderThickness="1" Margin="0,0,0,16">
                 <Canvas x:Name="SimilarityChart" Height="120" ClipToBounds="True" />
             </Border>
+            </StackPanel>
+            </Expander>
 
             <!-- Step 4: review + cut -->
-            <TextBlock Text="4. Review segments and cut" FontWeight="Bold" FontSize="16" Margin="0,0,0,4" />
+            <Expander x:Name="Step4Expander" IsExpanded="False" Margin="0,0,0,8">
+                <Expander.Header>
+                    <TextBlock Text="4. Review segments and cut" FontWeight="Bold" FontSize="16" />
+                </Expander.Header>
+            <StackPanel Margin="0,8,0,0">
             <TextBlock TextWrapping="Wrap" Foreground="{StaticResource MutedFg}" Margin="0,0,0,4"
                        Text="AD = will be removed, PRG = will be kept. Untick/tick the box to fix any misdetected segment before cutting. The table on the right shows where each removed break's splice lands once cut, so you can scrub the finished video to that point and check the join." />
             <Grid HorizontalAlignment="Left" Margin="0,0,0,8">
@@ -328,6 +389,8 @@
                 <TextBlock x:Name="NvencInfoText" DockPanel.Dock="Left" Foreground="{StaticResource MutedFg}"
                            VerticalAlignment="Center" Margin="12,0,0,0" />
             </DockPanel>
+            </StackPanel>
+            </Expander>
 
             <!-- Step 5: batch process a directory -->
             <TextBlock Text="5. Batch process a directory" FontWeight="Bold" FontSize="16" Margin="0,0,0,4" />
