@@ -396,6 +396,15 @@ public partial class MainWindow : Window
 
     private void LogCutMap(string relativePath, List<Segment> actualKeptSegments)
     {
+        foreach (var line in BuildCutMapLines(actualKeptSegments))
+            Log($"{relativePath}: {line}");
+    }
+
+    // Shared by LogCutMap and the batch-mode sidecar file below — same wording either way, since
+    // the log line is exactly what someone would want to find again later.
+    private static List<string> BuildCutMapLines(List<Segment> actualKeptSegments)
+    {
+        var lines = new List<string>();
         double outputPosition = 0;
         for (int i = 0; i < actualKeptSegments.Count; i++)
         {
@@ -408,10 +417,28 @@ public partial class MainWindow : Window
             var removedEnd = next.StartSeconds;
             if (removedEnd <= removedStart) continue;
 
-            Log($"{relativePath}: cut at output {TimeSpan.FromSeconds(outputPosition):hh\\:mm\\:ss} " +
+            lines.Add($"cut at output {TimeSpan.FromSeconds(outputPosition):hh\\:mm\\:ss} " +
                 $"(removed source {TimeSpan.FromSeconds(removedStart):hh\\:mm\\:ss}-{TimeSpan.FromSeconds(removedEnd):hh\\:mm\\:ss}, " +
                 $"{TimeSpan.FromSeconds(removedEnd - removedStart):hh\\:mm\\:ss}).");
         }
+        return lines;
+    }
+
+    // Batch mode runs through a whole folder unattended and the on-screen log box only holds so
+    // much — by the time you notice a recording looks off, the cut points that produced it have
+    // often already scrolled out of view. Dropping one plain-text file per output, right next to
+    // it, means the record survives regardless of how long the log box has gotten or whether the
+    // app's even still open.
+    private static void WriteCutMapFile(string outputVideoPath, List<Segment> actualKeptSegments)
+    {
+        var lines = BuildCutMapLines(actualKeptSegments);
+        var sidecarPath = Path.Combine(
+            Path.GetDirectoryName(outputVideoPath)!,
+            Path.GetFileNameWithoutExtension(outputVideoPath) + ".cuts.txt");
+        var header = lines.Count == 0
+            ? "No cuts made — the whole recording was kept as one piece."
+            : $"{lines.Count} cut(s) made in {Path.GetFileName(outputVideoPath)}:";
+        File.WriteAllLines(sidecarPath, new[] { header, "" }.Concat(lines));
     }
 
     private void DrawSimilarityChart(List<SampleScore> scores, double[] thresholdCurve, List<Segment> segments)
@@ -1223,6 +1250,7 @@ public partial class MainWindow : Window
                         if (File.Exists(originalDest)) File.Delete(originalDest);
                         File.Move(row.FullPath, originalDest);
                         File.Move(tempOutputPath, row.FullPath);
+                        WriteCutMapFile(row.FullPath, actualKeptSegments);
 
                         row.Status = "Done";
                         done++;
