@@ -62,7 +62,11 @@ public partial class MainWindow : Window
         _settings = SettingsStore.Load();
         ApplySettingsToUi(_settings);
 
-        Closing += (_, _) => SaveSettingsFromUi();
+        // Cooperative — lets an in-flight operation's own try/finally kill its ffmpeg child
+        // promptly on a normal close instead of leaving it running until that child finishes on
+        // its own. Not a full guarantee by itself (an abrupt crash or a Task Manager kill skips
+        // straight past this), which is what JobObject.Assign in Ffmpeg.cs is really for.
+        Closing += (_, _) => { SaveSettingsFromUi(); _cts?.Cancel(); };
     }
 
     private void ApplySettingsToUi(AppSettings s)

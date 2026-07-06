@@ -18,6 +18,7 @@
     <Compile Include="..\CommercialCutter\Eval.cs" Link="Eval.cs" />
     <Compile Include="..\CommercialCutter\Models.cs" Link="Models.cs" />
     <Compile Include="..\CommercialCutter\Ffmpeg.cs" Link="Ffmpeg.cs" />
+    <Compile Include="..\CommercialCutter\JobObject.cs" Link="JobObject.cs" />
     <Compile Include="..\CommercialCutter\ConfigStore.cs" Link="ConfigStore.cs" />
     <Compile Include="..\CommercialCutter\LocalPaths.cs" Link="LocalPaths.cs" />
     <Compile Include="..\CommercialCutter\Cataloger.cs" Link="Cataloger.cs" />

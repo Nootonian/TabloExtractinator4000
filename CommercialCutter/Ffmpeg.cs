@@ -41,6 +41,7 @@ public static class Ffmpeg
         foreach (var a in args) psi.ArgumentList.Add(a);
 
         using var proc = Process.Start(psi)!;
+        JobObject.Assign(proc);
         try
         {
             var stdoutTask = proc.StandardOutput.ReadToEndAsync(ct);
@@ -79,6 +80,7 @@ public static class Ffmpeg
         psi.ArgumentList.Add("-progress"); psi.ArgumentList.Add("pipe:1");
 
         using var proc = Process.Start(psi)!;
+        JobObject.Assign(proc);
         var stderr = new System.Text.StringBuilder();
         proc.ErrorDataReceived += (_, e) => { if (e.Data != null) stderr.AppendLine(e.Data); };
         proc.BeginErrorReadLine();
