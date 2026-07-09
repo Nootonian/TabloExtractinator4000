@@ -8,9 +8,11 @@ A personal Windows utility for extracting and archiving recordings from a **Tabl
 
 → **[Latest release — Releases page](https://github.com/Nootonian/TabloExtractinator4000/releases/latest)**
 
-Download `TabloExtractinator4000.exe` from the Assets section. You do not need to download the source code.
+**Easiest option:** download `TabloExtractinator4000-Setup-vX.XX.zip` from the Assets section. It bundles ffmpeg, ffprobe, and mpv, and checks for the .NET 10 runtime for you — see [Installer](#installer-recommended) below.
 
-> **Requires .NET 10 Desktop Runtime** — see [Requirements](#requirements) below.
+Alternatively, download the bare `TabloExtractinator4000.exe` if you'd rather manage ffmpeg/mpv yourself — see [Manual setup](#manual-setup).
+
+You do not need to download the source code either way.
 
 ---
 
@@ -24,7 +26,23 @@ Download `TabloExtractinator4000.exe` from the Assets section. You do not need t
 
 ---
 
-## Requirements
+## Installer (recommended)
+
+1. Download `TabloExtractinator4000-Setup-vX.XX.zip` from the [latest release](https://github.com/Nootonian/TabloExtractinator4000/releases/latest) and extract it anywhere
+2. Run **`Install.bat`** (double-click it — if Windows SmartScreen warns you, click **More info → Run anyway**; this is normal for unsigned indie tools)
+3. The installer will:
+   - Check for the **.NET 10 Desktop Runtime** and open the official download page if it's missing (install it, then re-run `Install.bat` or just launch the app from the Start Menu)
+   - Copy the app, plus **bundled ffmpeg, ffprobe, and mpv**, to `%LocalAppData%\Programs\TabloExtractinator4000`
+   - Create a Start Menu shortcut (and optionally a Desktop shortcut)
+   - Offer to launch the app immediately
+
+No admin rights needed — everything installs to your user profile. To uninstall, just delete the `TabloExtractinator4000` folder under `%LocalAppData%\Programs` and remove the shortcuts.
+
+---
+
+## Manual setup
+
+If you'd rather not use the installer, grab the bare `TabloExtractinator4000.exe` and set up the tools yourself:
 
 ### .NET 10 Runtime (required)
 The app is framework-dependent — it does **not** bundle the .NET runtime.
