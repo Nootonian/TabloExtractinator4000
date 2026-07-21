@@ -67,6 +67,17 @@ public class ExportOrchestrator
         }
     }
 
+    // Retries a job from scratch (fresh playlist URL, restarted ffmpeg) when
+    // network instability breaks the connection mid-download — a router reboot
+    // or WiFi hiccup otherwise left downloads permanently stuck/failed and
+    // required manually aborting and re-queuing. HLS sessions can't be resumed
+    // from a byte offset, so a "retry" re-discovers the stream and re-downloads
+    // the whole file rather than attempting a partial resume.
+    private const int MaxRetries = 6;
+
+    private static TimeSpan RetryDelay(int attempt) =>
+        TimeSpan.FromSeconds(Math.Min(120, 5 * Math.Pow(2, attempt - 1))); // 5s, 10s, 20s, 40s, 80s, 120s
+
     private async Task RunSingleAsync(
         ExportJob                       job,
         IProgress<(ExportJob, string)>? statusUpdate,
@@ -81,79 +92,112 @@ public class ExportOrchestrator
             statusUpdate?.Report((job, msg));
         }
 
-        try
+        var attempt = 0;
+        while (true)
         {
-            // ---- Step 1: Discover stream URL ----
-            Report(ExportState.Discovering, "Getting stream URL…");
-            var (playlistUrl, keepaliveSec) = await _api.GetPlaylistUrlAsync(rec, ct);
-            job.PlaylistUrl = playlistUrl;
-
-            // ---- Step 2: ffmpeg transcode+download ----
-            job.DownloadStartedAt = DateTime.UtcNow;
-            Report(ExportState.Downloading, "Downloading…");
-
-            var downloadProgress = new Progress<(double Pct, long TotalBytes, double RateMBps)>(update =>
-            {
-                job.ProgressPct      = update.Pct;
-                job.DownloadedBytes  = update.TotalBytes;
-                job.DownloadRateMBps = update.RateMBps;
-                statusUpdate?.Report((job,
-                    $"Downloading {update.Pct:F1}%…"));
-            });
-
-            using var keepaliveCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            var keepaliveTask = RunKeepaliveLoopAsync(rec, keepaliveSec, keepaliveCts.Token);
-
             try
             {
-                await _ffmpeg.DownloadAsync(
-                    job.PlaylistUrl,
-                    job.OutputPath,
-                    rec.DurationSeconds,
-                    downloadProgress,
-                    ct);
-            }
-            finally
-            {
-                keepaliveCts.Cancel();
-                try { await keepaliveTask; } catch (OperationCanceledException) { }
-            }
+                // ---- Step 1: Discover stream URL ----
+                Report(ExportState.Discovering,
+                    attempt == 0 ? "Getting stream URL…" : $"Reconnecting… (attempt {attempt + 1}/{MaxRetries + 1})");
+                var (playlistUrl, keepaliveSec) = await _api.GetPlaylistUrlAsync(rec, ct);
+                job.PlaylistUrl = playlistUrl;
 
-            job.FfmpegSuccess = true;
-            var fi = new System.IO.FileInfo(job.OutputPath);
-            job.OutputBytes = fi.Exists ? fi.Length : 0;
+                // ---- Step 2: ffmpeg transcode+download ----
+                job.ProgressPct       = 0;
+                job.DownloadedBytes   = 0;
+                job.DownloadStartedAt = DateTime.UtcNow;
+                Report(ExportState.Downloading, "Downloading…");
 
-            // ---- Step 3: ffprobe verification ----
-            Report(ExportState.Verifying, "Verifying…");
+                var downloadProgress = new Progress<(double Pct, long TotalBytes, double RateMBps)>(update =>
+                {
+                    job.ProgressPct      = update.Pct;
+                    job.DownloadedBytes  = update.TotalBytes;
+                    job.DownloadRateMBps = update.RateMBps;
+                    statusUpdate?.Report((job,
+                        $"Downloading {update.Pct:F1}%…"));
+                });
 
-            var (ok, actualSec, probeError) = await _ffmpeg.VerifyAsync(
-                job.OutputPath, rec.DurationSeconds, ct);
+                using var keepaliveCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                var keepaliveTask = RunKeepaliveLoopAsync(rec, keepaliveSec, keepaliveCts.Token);
 
-            job.OutputDurationSeconds = actualSec;
-            job.ProbeVerified         = ok;
+                try
+                {
+                    await _ffmpeg.DownloadAsync(
+                        job.PlaylistUrl,
+                        job.OutputPath,
+                        rec.DurationSeconds,
+                        downloadProgress,
+                        ct);
+                }
+                finally
+                {
+                    keepaliveCts.Cancel();
+                    try { await keepaliveTask; } catch (OperationCanceledException) { }
+                }
 
-            await _audit.LogExportCompleteAsync(rec, job);
+                job.FfmpegSuccess = true;
+                var fi = new System.IO.FileInfo(job.OutputPath);
+                job.OutputBytes = fi.Exists ? fi.Length : 0;
 
-            if (!ok)
-            {
-                Report(ExportState.Failed, $"Verification failed: {probeError}");
+                // ---- Step 3: ffprobe verification ----
+                Report(ExportState.Verifying, "Verifying…");
+
+                var (ok, actualSec, probeError) = await _ffmpeg.VerifyAsync(
+                    job.OutputPath, rec.DurationSeconds, ct);
+
+                job.OutputDurationSeconds = actualSec;
+                job.ProbeVerified         = ok;
+
+                if (!ok)
+                {
+                    // A network drop can end the HLS stream early without ffmpeg
+                    // itself erroring — that shows up here as a truncated file,
+                    // not as an exception. Treat it the same as a connection error.
+                    if (attempt < MaxRetries)
+                    {
+                        attempt++;
+                        var delay = RetryDelay(attempt);
+                        Report(ExportState.Discovering,
+                            $"Download incomplete ({probeError}). Retrying in {delay.TotalSeconds:F0}s… (attempt {attempt}/{MaxRetries})");
+                        await Task.Delay(delay, ct);
+                        continue;
+                    }
+
+                    await _audit.LogExportCompleteAsync(rec, job);
+                    Report(ExportState.Failed, $"Verification failed: {probeError}");
+                    return;
+                }
+
+                await _audit.LogExportCompleteAsync(rec, job);
+                Report(ExportState.Verified, $"Verified ({actualSec}s, {job.OutputBytes / 1_048_576:N0} MB)");
+
+                // Read live — the user can toggle this per-job up until this point.
+                if (job.DeleteAfterExtraction)
+                    await TryDeleteAsync(job, statusUpdate, ct);
                 return;
             }
-
-            Report(ExportState.Verified, $"Verified ({actualSec}s, {job.OutputBytes / 1_048_576:N0} MB)");
-
-            // Read live — the user can toggle this per-job up until this point.
-            if (job.DeleteAfterExtraction)
-                await TryDeleteAsync(job, statusUpdate, ct);
-        }
-        catch (OperationCanceledException)
-        {
-            Report(ExportState.Cancelled, "Cancelled.");
-        }
-        catch (Exception ex)
-        {
-            job.ErrorMessage = ex.Message;
-            Report(ExportState.Failed, $"Error: {ex.Message}");
+            catch (OperationCanceledException)
+            {
+                Report(ExportState.Cancelled, "Cancelled.");
+                return;
+            }
+            catch (Exception ex) when (attempt < MaxRetries)
+            {
+                attempt++;
+                var delay = RetryDelay(attempt);
+                job.ErrorMessage = ex.Message;
+                Report(ExportState.Discovering,
+                    $"Connection error ({ex.Message}). Retrying in {delay.TotalSeconds:F0}s… (attempt {attempt}/{MaxRetries})");
+                try { await Task.Delay(delay, ct); }
+                catch (OperationCanceledException) { Report(ExportState.Cancelled, "Cancelled."); return; }
+            }
+            catch (Exception ex)
+            {
+                job.ErrorMessage = ex.Message;
+                Report(ExportState.Failed, $"Error: {ex.Message}");
+                return;
+            }
         }
     }
 
@@ -194,7 +238,18 @@ public class ExportOrchestrator
         while (true)
         {
             await Task.Delay(interval, ct);
-            await _api.SendKeepaliveAsync(rec, ct);
+            try
+            {
+                await _api.SendKeepaliveAsync(rec, ct);
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception ex)
+            {
+                // A blip here shouldn't kill the download — ffmpeg itself will
+                // surface a real connection loss, and the outer retry loop
+                // handles that. Just keep pinging on the next interval.
+                Logger.Log($"Keepalive ping failed for {rec.DisplayTitle}, will retry: {ex.Message}");
+            }
         }
     }
 }
