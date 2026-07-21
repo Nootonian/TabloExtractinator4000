@@ -987,6 +987,12 @@
                                                                FontWeight="SemiBold" TextTrimming="CharacterEllipsis"
                                                                Foreground="#D4D4D4" VerticalAlignment="Center"/>
                                                 </DockPanel>
+                                                <DockPanel>
+                                                    <TextBlock DockPanel.Dock="Right" Text="{Binding BitrateText}"
+                                                               FontSize="10" Foreground="#4FC3F7" Margin="4,0,0,0"/>
+                                                    <TextBlock Text="{Binding ProgressPct, StringFormat={}{0:F1}%}"
+                                                               FontSize="10" Foreground="#888888"/>
+                                                </DockPanel>
                                                 <ProgressBar Value="{Binding ProgressPct}" Maximum="100"
                                                              Height="7" Margin="0,3"
                                                              Foreground="#0078D4" Background="#3C3C3C"/>

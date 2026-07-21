@@ -19,6 +19,7 @@ public partial class ExportProgressViewModel : ObservableObject
 
     [ObservableProperty] private string  _bytesText        = "";
     [ObservableProperty] private string  _rateText         = "";
+    [ObservableProperty] private string  _bitrateText      = "";
     [ObservableProperty] private string  _timeRemainingText = "";
     [ObservableProperty] private string  _elapsedText       = "";
 
