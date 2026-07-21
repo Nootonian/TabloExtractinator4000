@@ -972,6 +972,13 @@
                                                             Command="{Binding CancelCommand}"
                                                             Padding="6,1" FontSize="9" Margin="4,0,0,0"
                                                             Background="#3C3C3C" Foreground="#EF9090" BorderBrush="#5A5A5A"/>
+                                                    <Button DockPanel.Dock="Right"
+                                                            Content="↻ Requeue"
+                                                            Command="{Binding RequeueCommand}"
+                                                            Visibility="{Binding CanRequeue, Converter={StaticResource BoolToVis}}"
+                                                            ToolTip="Retry this download — e.g. after a network outage clears"
+                                                            Padding="6,1" FontSize="9" Margin="4,0,0,0"
+                                                            Background="#3C3C3C" Foreground="#81C784" BorderBrush="#5A5A5A"/>
                                                     <CheckBox DockPanel.Dock="Left"
                                                               IsChecked="{Binding DeleteAfterExtraction}"
                                                               VerticalAlignment="Center" Margin="0,0,5,0"

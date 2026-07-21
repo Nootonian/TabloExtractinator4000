@@ -14,6 +14,7 @@ public partial class ExportProgressViewModel : ObservableObject
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(RemovesDirectly))]
     [NotifyPropertyChangedFor(nameof(CancelButtonLabel))]
+    [NotifyPropertyChangedFor(nameof(CanRequeue))]
     private string  _state            = "Queued";
 
     [ObservableProperty] private string  _bytesText        = "";
@@ -53,9 +54,17 @@ public partial class ExportProgressViewModel : ObservableObject
         _ => "✕ Remove"
     };
 
+    // Only a Failed tile (retries exhausted, or a genuine non-network error) can
+    // be requeued — a fresh attempt is worth offering since the underlying cause
+    // (e.g. a network outage) may have cleared since it gave up.
+    public bool CanRequeue => State == "Failed";
+
     // Fired when the user dismisses a tile that has nothing left to cancel —
     // the owner must remove it from the visible list itself.
     public event Action<ExportProgressViewModel>? RemoveRequested;
+
+    // Fired when the user asks to retry a Failed tile from scratch.
+    public event Action<ExportProgressViewModel>? RequeueRequested;
 
     public ExportProgressViewModel(ExportJob job)
     {
@@ -68,4 +77,7 @@ public partial class ExportProgressViewModel : ObservableObject
         Job.Cts.Cancel();   // harmless no-op if never submitted or already finished
         if (RemovesDirectly) RemoveRequested?.Invoke(this);
     }
+
+    [RelayCommand]
+    private void Requeue() => RequeueRequested?.Invoke(this);
 }

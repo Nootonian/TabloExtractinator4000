@@ -203,7 +203,11 @@ public partial class MainViewModel : ObservableObject
         IsBusy = true;
         foreach (var row in Recordings) row.SelectionChanged -= OnRowSelectionChanged;
         Recordings.Clear();
-        foreach (var vm in ExportJobs) vm.RemoveRequested -= OnTileRemoveRequested;
+        foreach (var vm in ExportJobs)
+        {
+            vm.RemoveRequested  -= OnTileRemoveRequested;
+            vm.RequeueRequested -= OnTileRequeueRequested;
+        }
         ExportJobs.Clear();
         _progressVms.Clear();
         _jobByRecording.Clear();
@@ -402,7 +406,8 @@ public partial class MainViewModel : ObservableObject
         var job = new ExportJob(row.Recording, outPath) { DeleteAfterExtraction = DeleteEnabled };
 
         var vm = new ExportProgressViewModel(job);
-        vm.RemoveRequested += OnTileRemoveRequested;
+        vm.RemoveRequested  += OnTileRemoveRequested;
+        vm.RequeueRequested += OnTileRequeueRequested;
         _progressVms[job] = vm;
         _jobByRecording[row.Recording] = job;
         ExportJobs.Add(vm);
@@ -431,7 +436,8 @@ public partial class MainViewModel : ObservableObject
     // Common teardown for any tile leaving the list, regardless of why.
     private void RemoveTile(ExportProgressViewModel vm)
     {
-        vm.RemoveRequested -= OnTileRemoveRequested;
+        vm.RemoveRequested  -= OnTileRemoveRequested;
+        vm.RequeueRequested -= OnTileRequeueRequested;
         ExportJobs.Remove(vm);
         _progressVms.Remove(vm.Job);
         if (_jobByRecording.TryGetValue(vm.Job.Recording, out var current) && current == vm.Job)
@@ -454,6 +460,30 @@ public partial class MainViewModel : ObservableObject
             if (!deleted) return;   // leave the tile so the failure (or skip reason) is visible
         }
         RemoveTile(vm);
+    }
+
+    // Retry a Failed tile from scratch — e.g. one that gave up after exhausting
+    // its automatic reconnect attempts during a longer network outage. Submits
+    // it straight back to the orchestrator as if freshly queued.
+    private void OnTileRequeueRequested(ExportProgressViewModel vm)
+    {
+        var job = vm.Job;
+        if (job.State != ExportState.Failed) return;
+
+        job.ErrorMessage = null;
+        job.State  = ExportState.Pending;
+        vm.State   = "Pending";
+        vm.Status  = "Re-queued — waiting for a free slot…";
+
+        if (!_autoExtracting)
+        {
+            _extractionRunStartedAt = DateTime.UtcNow;
+            _summaryTimer.Start();
+            _autoExtracting = true;
+        }
+
+        _orchestrator.Enqueue(job, ExportProgress);
+        RecomputeIsBusy();
     }
 
     private void OnExportProgress((ExportJob job, string msg) update)
