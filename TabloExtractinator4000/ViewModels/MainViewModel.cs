@@ -99,7 +99,7 @@ public partial class MainViewModel : ObservableObject
         get
         {
             var v = Assembly.GetExecutingAssembly().GetName().Version;
-            return v is null ? "v?" : $"v{v.Major}.{v.Minor}";
+            return v is null ? "v?" : $"v{v.Major}.{v.Minor}.{v.Build}";
         }
     }
 
