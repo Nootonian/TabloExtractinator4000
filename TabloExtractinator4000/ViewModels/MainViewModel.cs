@@ -504,7 +504,6 @@ public partial class MainViewModel : ObservableObject
         vm.State       = job.State.ToString();
         vm.BytesText   = job.DownloadedBytes > 0 ? $"{job.DownloadedBytes / 1_048_576.0:F0} MB" : "";
         vm.RateText    = job.DownloadRateMBps > 0 ? $"{job.DownloadRateMBps:F1} MB/s" : "";
-        vm.BitrateText = job.DownloadRateMBps > 0 ? FormatBitsPerSecond(job.DownloadRateMBps * 1_048_576.0 * 8) : "";
 
         // Time remaining estimate: elapsed / pct × remaining pct
         if (job.ProgressPct > 1.0)
@@ -849,14 +848,6 @@ public partial class MainViewModel : ObservableObject
         {
             StatusMessage = $"Delete failed: {ex.Message}";
         }
-    }
-
-    private static string FormatBitsPerSecond(double bps)
-    {
-        if (bps >= 1_000_000_000) return $"{bps / 1_000_000_000:F1} Gbps";
-        if (bps >= 1_000_000)     return $"{bps / 1_000_000:F1} Mbps";
-        if (bps >= 1_000)         return $"{bps / 1_000:F0} Kbps";
-        return $"{bps:F0} bps";
     }
 
     private static string FormatTimeRemaining(double seconds)

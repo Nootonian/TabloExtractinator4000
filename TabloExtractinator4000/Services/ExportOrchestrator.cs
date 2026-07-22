@@ -106,14 +106,18 @@ public class ExportOrchestrator
                 // ---- Step 2: ffmpeg transcode+download ----
                 job.ProgressPct       = 0;
                 job.DownloadedBytes   = 0;
+                job.DownloadRateMBps  = 0;
                 job.DownloadStartedAt = DateTime.UtcNow;
                 Report(ExportState.Downloading, "Downloading…");
 
                 var downloadProgress = new Progress<(double Pct, long TotalBytes, double RateMBps)>(update =>
                 {
-                    job.ProgressPct      = update.Pct;
-                    job.DownloadedBytes  = update.TotalBytes;
-                    job.DownloadRateMBps = update.RateMBps;
+                    job.ProgressPct     = update.Pct;
+                    job.DownloadedBytes = update.TotalBytes;
+                    // A rate of 0 here just means this tick didn't span enough time to
+                    // measure, not that throughput actually dropped to zero — keep
+                    // showing the last real reading rather than flickering to blank.
+                    if (update.RateMBps > 0) job.DownloadRateMBps = update.RateMBps;
                     statusUpdate?.Report((job,
                         $"Downloading {update.Pct:F1}%…"));
                 });

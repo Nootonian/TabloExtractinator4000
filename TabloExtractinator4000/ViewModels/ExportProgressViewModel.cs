@@ -19,11 +19,19 @@ public partial class ExportProgressViewModel : ObservableObject
 
     [ObservableProperty] private string  _bytesText        = "";
     [ObservableProperty] private string  _rateText         = "";
-    [ObservableProperty] private string  _bitrateText      = "";
     [ObservableProperty] private string  _timeRemainingText = "";
     [ObservableProperty] private string  _elapsedText       = "";
 
-    public string Title => Job.Recording.DisplayTitle;
+    // Resolution prefix is display-only here — it never touches the saved
+    // output filename, which is generated separately by FilenameService.
+    public string Title
+    {
+        get
+        {
+            var res = Job.Recording.ResolutionLabel();
+            return res.Length > 0 ? $"{res} {Job.Recording.DisplayTitle}" : Job.Recording.DisplayTitle;
+        }
+    }
 
     // Thin wrapper over Job.DeleteAfterExtraction — Job is the single source
     // of truth the orchestrator reads live, this just notifies the checkbox binding.

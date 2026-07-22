@@ -56,10 +56,11 @@ public class FfmpegService
         {
             // ffmpeg -progress emits key=value blocks terminated by "progress=continue|end".
             // Collect out_time_us and total_size within each block; report on "progress=" line.
-            long outTimeUs   = 0;
-            long totalSize   = 0;
-            long prevSize    = 0;
-            var  prevTime    = DateTime.UtcNow;
+            long outTimeUs    = 0;
+            long totalSize    = 0;
+            long baselineSize = 0;
+            var  baselineTime = DateTime.UtcNow;
+            bool haveBaseline = false;
 
             await Task.Run(async () =>
             {
@@ -76,14 +77,32 @@ public class FfmpegService
                             ? Math.Min(100.0, outTimeUs / 1_000_000.0 / expectedDurationSeconds * 100.0)
                             : 0;
 
-                        var now     = DateTime.UtcNow;
-                        var elapsed = (now - prevTime).TotalSeconds;
-                        var rate    = elapsed > 0.2 && totalSize > prevSize
-                            ? (totalSize - prevSize) / elapsed / 1_048_576.0
-                            : 0;
+                        var now  = DateTime.UtcNow;
+                        var rate = 0.0;
 
-                        prevSize = totalSize;
-                        prevTime = now;
+                        if (!haveBaseline)
+                        {
+                            baselineSize = totalSize;
+                            baselineTime = now;
+                            haveBaseline = true;
+                        }
+                        else
+                        {
+                            // Only measure — and only reset the baseline — once enough
+                            // time has passed for a stable reading. Ticks that arrive
+                            // faster than that are otherwise silently dropped from the
+                            // average entirely: the baseline used to advance every tick
+                            // regardless, so a burst of closely-spaced ticks could each
+                            // see "no elapsed time" and report a false 0 while their byte
+                            // delta was discarded rather than rolled into the next tick.
+                            var elapsed = (now - baselineTime).TotalSeconds;
+                            if (elapsed >= 0.5 && totalSize > baselineSize)
+                            {
+                                rate         = (totalSize - baselineSize) / elapsed / 1_048_576.0;
+                                baselineSize = totalSize;
+                                baselineTime = now;
+                            }
+                        }
 
                         progress?.Report((pct, totalSize, rate));
                     }

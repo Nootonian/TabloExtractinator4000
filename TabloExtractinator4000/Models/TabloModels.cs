@@ -27,6 +27,14 @@ public interface IRecording
     string ContainerFormat { get; }
 }
 
+public static class RecordingResolutionExtensions
+{
+    // Display-only label like "1080i" / "720p" — never used in the saved
+    // output filename, which stays driven purely by FilenameService templates.
+    public static string ResolutionLabel(this IRecording r) =>
+        r.Height > 0 ? $"{r.Height}{(r.IsInterlaced ? "i" : "p")}" : "";
+}
+
 // ---------------------------------------------------------------------------
 // Episode (series recording)
 // Mapped from /recordings/series/episodes/{id}
