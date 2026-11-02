@@ -71,7 +71,7 @@ public class TabloAuthService
         var device    = devices[0]!;
         var profileId = profile["identifier"]!.GetValue<string>();
         var serverId  = device["serverId"]!.GetValue<string>();
-        DeviceUrl     = device["url"]!.GetValue<string>();
+        DeviceUrl     = await ResolveReachableUrlAsync(device["url"]!.GetValue<string>(), serverId, ct);
 
         Device = new DeviceInfo(
             ServerId:     serverId,
@@ -87,6 +87,72 @@ public class TabloAuthService
         var selectJson = await CloudPostAsync("/api/v2/account/select/", selectBody, CloudAuthorization, ct);
         LighthouseToken = selectJson["token"]?.GetValue<string>()
             ?? throw new InvalidOperationException("No Lighthouse token in select response.");
+    }
+
+    // The address the Tablo cloud reports can be stale (e.g. after the Tablo gets a new
+    // DHCP lease) — the Tablo's own apps find it by LAN discovery. Check the reported
+    // address first; if it doesn't answer, scan the local subnet(s) for a device on the
+    // Tablo port whose /server/info reports our server id.
+    private static async Task<string> ResolveReachableUrlAsync(string cloudUrl, string serverId, CancellationToken ct)
+    {
+        using var probe = new HttpClient { Timeout = TimeSpan.FromSeconds(3) };
+
+        async Task<bool> IsOurTabloAsync(string baseUrl)
+        {
+            try
+            {
+                var json = JsonNode.Parse(await probe.GetStringAsync(baseUrl.TrimEnd('/') + "/server/info", ct));
+                var id = json?["server_id"]?.GetValue<string>();
+                return id != null && id.Equals(serverId, StringComparison.OrdinalIgnoreCase);
+            }
+            catch { return false; }
+        }
+
+        if (await IsOurTabloAsync(cloudUrl)) return cloudUrl;
+        Logger.Log($"Cloud-reported device URL {cloudUrl} did not answer; scanning the local network…");
+
+        var port    = new Uri(cloudUrl).Port;
+        var subnets = System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces()
+            .Where(n => n.OperationalStatus == System.Net.NetworkInformation.OperationalStatus.Up
+                     && n.NetworkInterfaceType != System.Net.NetworkInformation.NetworkInterfaceType.Loopback)
+            .SelectMany(n => n.GetIPProperties().UnicastAddresses)
+            .Where(a => a.Address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork
+                     && a.IPv4Mask?.ToString() == "255.255.255.0")
+            .Select(a => string.Join('.', a.Address.ToString().Split('.').Take(3)))
+            .Distinct().ToList();
+
+        foreach (var prefix in subnets)
+        {
+            var open = new System.Collections.Concurrent.ConcurrentBag<string>();
+            await Parallel.ForEachAsync(Enumerable.Range(1, 254),
+                new ParallelOptions { MaxDegreeOfParallelism = 64, CancellationToken = ct },
+                async (i, token) =>
+                {
+                    var ip = $"{prefix}.{i}";
+                    try
+                    {
+                        using var tcp = new System.Net.Sockets.TcpClient();
+                        using var cts = CancellationTokenSource.CreateLinkedTokenSource(token);
+                        cts.CancelAfter(500);
+                        await tcp.ConnectAsync(ip, port, cts.Token);
+                        open.Add(ip);
+                    }
+                    catch { }
+                });
+
+            foreach (var ip in open)
+            {
+                var url = $"http://{ip}:{port}";
+                if (await IsOurTabloAsync(url))
+                {
+                    Logger.Log($"Found Tablo at {url} (cloud had reported {cloudUrl}).");
+                    return url;
+                }
+            }
+        }
+
+        Logger.Log("Local scan found no matching Tablo; falling back to the cloud-reported address.");
+        return cloudUrl;
     }
 
     // Build the HMAC-MD5 Authorization header for a local device request.

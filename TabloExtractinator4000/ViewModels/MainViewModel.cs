@@ -163,7 +163,9 @@ public partial class MainViewModel : ObservableObject
         StatusMessage = "Connecting…";
         try
         {
+            Logger.Log("Connect: cloud login…");
             await _auth.LoginAsync(Email, Password, ct);
+            Logger.Log($"Connect: cloud login OK, device URL = {_auth.DeviceUrl}");
 
             var info    = await _api.GetServerInfoAsync(ct);
             var storage = await _api.GetStorageAsync(ct);
@@ -186,7 +188,10 @@ public partial class MainViewModel : ObservableObject
         }
         catch (Exception ex)
         {
-            StatusMessage = $"Connection failed: {ex.Message}";
+            Logger.Log($"Connect failed (device URL = {_auth.DeviceUrl ?? "not yet received"}): {ex}");
+            StatusMessage = _auth.DeviceUrl is null
+                ? $"Connection failed contacting Tablo cloud login: {ex.Message}"
+                : $"Connection failed to {_auth.DeviceUrl}: {ex.Message}";
         }
         finally
         {
