@@ -96,17 +96,31 @@ public class TabloAuthService
     private static async Task<string> ResolveReachableUrlAsync(string cloudUrl, string serverId, CancellationToken ct)
     {
         using var probe = new HttpClient { Timeout = TimeSpan.FromSeconds(3) };
+        probe.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", DeviceUserAgent);
+        probe.DefaultRequestHeaders.TryAddWithoutValidation("Accept", "*/*");
 
-        async Task<bool> IsOurTabloAsync(string baseUrl)
+        static string Norm(string? id) =>
+            (id ?? "").Replace("SID_", "", StringComparison.OrdinalIgnoreCase).Replace("-", "").Replace(":", "").ToLowerInvariant();
+
+        // Returns (isTablo, matchesOurServerId)
+        async Task<(bool IsTablo, bool IsOurs)> ProbeAsync(string baseUrl)
         {
             try
             {
                 var json = JsonNode.Parse(await probe.GetStringAsync(baseUrl.TrimEnd('/') + "/server/info", ct));
                 var id = json?["server_id"]?.GetValue<string>();
-                return id != null && id.Equals(serverId, StringComparison.OrdinalIgnoreCase);
+                if (id == null) return (false, false);
+                Logger.Log($"Probe {baseUrl}: server_id={id} (cloud serverId={serverId})");
+                return (true, Norm(id) == Norm(serverId));
             }
-            catch { return false; }
+            catch (Exception ex)
+            {
+                Logger.Log($"Probe {baseUrl} failed: {ex.GetType().Name}: {ex.Message}");
+                return (false, false);
+            }
         }
+
+        async Task<bool> IsOurTabloAsync(string baseUrl) => (await ProbeAsync(baseUrl)).IsOurs;
 
         if (await IsOurTabloAsync(cloudUrl)) return cloudUrl;
         Logger.Log($"Cloud-reported device URL {cloudUrl} did not answer; scanning the local network…");
@@ -121,11 +135,12 @@ public class TabloAuthService
             .Select(a => string.Join('.', a.Address.ToString().Split('.').Take(3)))
             .Distinct().ToList();
 
+        Logger.Log($"Scan subnets: {(subnets.Count == 0 ? "(none found)" : string.Join(", ", subnets.Select(p => p + ".0/24")))}, port {port}");
         foreach (var prefix in subnets)
         {
             var open = new System.Collections.Concurrent.ConcurrentBag<string>();
             await Parallel.ForEachAsync(Enumerable.Range(1, 254),
-                new ParallelOptions { MaxDegreeOfParallelism = 64, CancellationToken = ct },
+                new ParallelOptions { MaxDegreeOfParallelism = 32, CancellationToken = ct },
                 async (i, token) =>
                 {
                     var ip = $"{prefix}.{i}";
@@ -133,21 +148,32 @@ public class TabloAuthService
                     {
                         using var tcp = new System.Net.Sockets.TcpClient();
                         using var cts = CancellationTokenSource.CreateLinkedTokenSource(token);
-                        cts.CancelAfter(500);
+                        cts.CancelAfter(1500);
                         await tcp.ConnectAsync(ip, port, cts.Token);
                         open.Add(ip);
                     }
                     catch { }
                 });
 
+            Logger.Log($"Scan {prefix}.0/24: {open.Count} host(s) with port {port} open: {string.Join(", ", open)}");
+            var tablos = new List<string>();
             foreach (var ip in open)
             {
                 var url = $"http://{ip}:{port}";
-                if (await IsOurTabloAsync(url))
+                var (isTablo, isOurs) = await ProbeAsync(url);
+                if (isOurs)
                 {
                     Logger.Log($"Found Tablo at {url} (cloud had reported {cloudUrl}).");
                     return url;
                 }
+                if (isTablo) tablos.Add(url);
+            }
+
+            // Only one Tablo on the network, even if its id format differs from the cloud's.
+            if (tablos.Count == 1)
+            {
+                Logger.Log($"Using the only Tablo found on the network: {tablos[0]} (cloud had reported {cloudUrl}).");
+                return tablos[0];
             }
         }
 
