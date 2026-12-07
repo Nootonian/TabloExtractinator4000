@@ -25,11 +25,12 @@ public partial class MainWindow : Window
         try { DwmSetWindowAttribute(hwnd, 19, ref dark, sizeof(int)); } catch { }
     }
 
-    public MainWindow(MainViewModel vm, GuideViewModel guideVm)
+    public MainWindow(MainViewModel vm, GuideViewModel guideVm, ScheduleViewModel scheduleVm)
     {
         InitializeComponent();
         DataContext           = vm;
         GuideTab.DataContext  = guideVm;
+        ScheduleTab.DataContext = scheduleVm;
         // Defer the scroll until after WPF has finished layout — otherwise
         // ScrollableWidth is still 0 and ScrollToHorizontalOffset is a no-op.
         guideVm.ScrollToRequested += offset =>
@@ -103,6 +104,13 @@ public partial class MainWindow : Window
 
     private void MainTabControl_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
+        // SelectionChanged also bubbles up from grids and combo boxes inside the tabs.
+        if (!ReferenceEquals(e.OriginalSource, MainTabControl)) return;
+
+        if (MainTabControl.SelectedItem == ScheduleTab && ScheduleTab.DataContext is ScheduleViewModel svm
+            && !svm.HasLoaded && !svm.IsLoading)
+            _ = svm.LoadCommand.ExecuteAsync(null);
+
         if (MainTabControl.SelectedItem == GuideTab && GuideVm is { } gvm
             && !gvm.IsLoading && gvm.Rows.Count == 0)
             _ = gvm.LoadGuideCommand.ExecuteAsync(null);

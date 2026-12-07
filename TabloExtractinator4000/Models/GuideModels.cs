@@ -20,7 +20,8 @@ public record GuideAiring(
     string        EpisodeTitle,
     string        Description,
     string        Type,           // "series" | "movie" | "sport"
-    bool          IsScheduled
+    bool          IsScheduled,
+    string        Aired = ""      // original air date, or release year for movies
 )
 {
     public DateTimeOffset EndsAt => StartsAt.AddSeconds(DurationSeconds);

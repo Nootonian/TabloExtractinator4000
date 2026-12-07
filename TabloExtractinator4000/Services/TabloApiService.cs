@@ -542,7 +542,10 @@ public class TabloApiService
             EpisodeTitle:    epNode?["title"]?.GetValue<string>() ?? "",
             Description:     epNode?["description"]?.GetValue<string>() ?? "",
             Type:            type,
-            IsScheduled:     n["schedule"]?["state"]?.GetValue<string>() == "scheduled"
+            IsScheduled:     n["schedule"]?["state"]?.GetValue<string>() == "scheduled",
+            Aired:           DateOnly.TryParse(epNode?["orig_air_date"]?.GetValue<string>(), out var aired)
+                                 ? aired.ToString("MMM d, yyyy")
+                                 : n["movie_airing"]?["release_year"]?.ToString() ?? ""
         );
     }
 
@@ -560,6 +563,63 @@ public class TabloApiService
         await LocalPatchVoidAsync(airingPath,
             System.Text.Json.JsonSerializer.Serialize(new { scheduled = false }), ct);
         Logger.Log($"UnscheduleAiring: SUCCESS");
+    }
+
+    // ---------------------------------------------------------------------------
+    // Recording schedules
+    // ---------------------------------------------------------------------------
+    public Task<List<string>> GetGuideSeriesPathsAsync(CancellationToken ct = default) =>
+        GetIdArrayAsync("/guide/series", ct);
+
+    public Task<List<string>> GetGuideAiringPathsAsync(CancellationToken ct = default) =>
+        GetIdArrayAsync("/guide/airings", ct);
+
+    // Fetches many objects through /batch. The device rejects large batches and
+    // hangs up on parallel or reused connections, so paths go 50 at a time, one
+    // request after another, each on its own connection. Reading is safe to retry.
+    public async Task<Dictionary<string, JsonNode>> GetBatchAsync(
+        IReadOnlyCollection<string> paths,
+        IProgress<int>? progress = null,
+        CancellationToken ct = default)
+    {
+        var result = new Dictionary<string, JsonNode>();
+        var done   = 0;
+        foreach (var chunk in paths.Chunk(50))
+        {
+            var body = JsonSerializer.Serialize(chunk);
+            for (var attempt = 1; ; attempt++)
+            {
+                try
+                {
+                    var node = await LocalPostAsync("/batch", body, ct, closeConnection: true);
+                    foreach (var p in chunk)
+                        if (node[p] is { } n) result[p] = n;
+                    break;
+                }
+                catch (HttpRequestException ex) when (attempt < 4)
+                {
+                    Logger.Log($"Batch read attempt {attempt} failed, retrying: {ex.InnerException?.Message ?? ex.Message}");
+                    await Task.Delay(1000 * attempt, ct);
+                }
+            }
+            progress?.Report(done += chunk.Length);
+        }
+        return result;
+    }
+
+    // rule: "all" | "new" | "none"
+    public async Task SetSeriesRuleAsync(string seriesPath, string rule, CancellationToken ct = default)
+    {
+        Logger.Log($"SetSeriesRule: {seriesPath} -> {rule}");
+        await LocalPatchVoidAsync(seriesPath, JsonSerializer.Serialize(new { schedule = rule }), ct);
+    }
+
+    // count 0 = keep everything
+    public async Task SetSeriesKeepAsync(string seriesPath, int count, CancellationToken ct = default)
+    {
+        Logger.Log($"SetSeriesKeep: {seriesPath} -> {count}");
+        object keep = count > 0 ? new { rule = "count", count } : new { rule = "none" };
+        await LocalPatchVoidAsync(seriesPath, JsonSerializer.Serialize(new { keep }), ct);
     }
 
     // Streams guide airings progressively — calls onBatch on each chunk so the UI
@@ -615,7 +675,7 @@ public class TabloApiService
         CancellationToken ct)
     {
         int done = 0;
-        foreach (var chunk in paths.Chunk(500))
+        foreach (var chunk in paths.Chunk(50))
         {
             ct.ThrowIfCancellationRequested();
             var bodyJson = System.Text.Json.JsonSerializer.Serialize(chunk);
@@ -774,9 +834,15 @@ public class TabloApiService
         }
     }
 
-    private async Task<JsonNode> LocalPostAsync(string path, string jsonBody, CancellationToken ct)
+    private async Task<JsonNode> LocalPostAsync(string path, string jsonBody, CancellationToken ct,
+        bool closeConnection = false)
     {
         var (req, _) = BuildLocalRequest(HttpMethod.Post, path, body: jsonBody);
+        if (closeConnection)
+        {
+            req.Headers.Remove("Connection");
+            req.Headers.ConnectionClose = true;
+        }
         var resp = await _http.SendAsync(req, ct);
         var body = await resp.Content.ReadAsStringAsync(ct);
         if (!resp.IsSuccessStatusCode)

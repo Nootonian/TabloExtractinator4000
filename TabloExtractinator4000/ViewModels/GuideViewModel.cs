@@ -24,7 +24,8 @@ public partial class GuideAiringCell : ObservableObject
     public bool IsCurrentlyAiring => Airing.StartsAt <= DateTimeOffset.Now && DateTimeOffset.Now < Airing.EndsAt;
     public bool IsFuture          => Airing.StartsAt > DateTimeOffset.Now;
 
-    public string Label   => Airing.ShowTitle + (Airing.EpisodeTitle.Length > 0 ? $"  –  {Airing.EpisodeTitle}" : "");
+    public string Label   => Airing.ShowTitle + (Airing.EpisodeTitle.Length > 0 ? $"  –  {Airing.EpisodeTitle}" : "")
+                           + (Airing.Aired.Length > 0 ? $"  ({Airing.Aired})" : "");
     public string Tooltip => BuildTooltip();
 
     public string Background => IsScheduled       ? "#1D4A2A" :
@@ -42,6 +43,7 @@ public partial class GuideAiringCell : ObservableObject
         var parts = new List<string> { Airing.ShowTitle };
         if (Airing.EpisodeTitle.Length > 0) parts.Add(Airing.EpisodeTitle);
         parts.Add($"{local:ddd M/d  h:mm tt} – {end:h:mm tt}  ({(int)dur.TotalMinutes} min)");
+        if (Airing.Aired.Length > 0)        parts.Add($"First aired: {Airing.Aired}");
         if (Airing.Description.Length > 0)  parts.Add(Airing.Description);
         if (IsScheduled)        parts.Add("✓ Scheduled to record");
         else if (IsCurrentlyAiring) parts.Add("▶ On now — double-click to watch live");
@@ -330,6 +332,7 @@ public partial class GuideViewModel : ObservableObject
         if (a.EpisodeTitle.Length > 0) parts.Add($"\"{a.EpisodeTitle}\"");
         parts.Add("");
         parts.Add($"Airs:    {local:ddd MMM d, yyyy  h:mm tt} – {end:h:mm tt}  ({(int)dur.TotalMinutes} min)");
+        if (a.Aired.Length > 0) parts.Add($"First aired: {a.Aired}");
         parts.Add($"Type:    {System.Globalization.CultureInfo.CurrentCulture.TextInfo.ToTitleCase(a.Type)}");
         if (cell.IsScheduled)            parts.Add("Status:  ✓ Scheduled to record");
         else if (cell.IsCurrentlyAiring) parts.Add("Status:  ▶ On now");

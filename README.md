@@ -20,6 +20,7 @@ You do not need to download the source code either way.
 
 - **Recordings browser** — grouped list of all episodes, movies, and sports on your Tablo, with right-click details and batch selection
 - **One-click extraction** — downloads and re-muxes recordings to MP4 using ffmpeg (no re-encoding by default — fast and lossless)
+- **Scheduling** — review, change and remove series rules and upcoming recordings; search the guide to add new ones
 - **TV Guide** — 48-hour scrollable program grid with channel list; schedule or cancel individual recordings
 - **Live TV** — launch any channel's live stream directly from the guide into mpv or VLC
 - **Settings** — configurable output folders, filename templates, ffmpeg encoding options, and media player path
@@ -110,11 +111,20 @@ Output format is **MP4**, which is the correct container for the HEVC video and 
 
 ## TV Guide
 
-- Switch to the **Guide** tab — it loads the first time you open it
+- Switch to the **Live TV** tab — it loads the first time you open it
 - **Double-click** an airing to see details, schedule a recording, or watch live
 - **Right-click** for quick access: Watch Live, Schedule Recording, Cancel Recording, Details
 - Click **↺ Load Guide** to refresh
 - Click **⊙ Now** to scroll the grid back to the current time
+
+---
+
+## Scheduling
+
+- Switch to the **Scheduling** tab — it reads the schedule the first time you open it (about 20–30 seconds)
+- Change a series rule (**All episodes / New only / Off**) or how many episodes to **keep**; changes apply immediately
+- **Find a program to record:** type part of a title, then double-click a match to record single airings or a whole series
+- Hover over or double-click an upcoming episode for its details, including the original air date
 
 ---
 

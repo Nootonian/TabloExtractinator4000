@@ -30,6 +30,7 @@ public partial class App : Application
         // ViewModels + Window
         sc.AddSingleton<MainViewModel>();
         sc.AddSingleton<GuideViewModel>();
+        sc.AddSingleton<ScheduleViewModel>();
         sc.AddSingleton<MainWindow>();
 
         _services = sc.BuildServiceProvider();

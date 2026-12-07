@@ -26,6 +26,7 @@ public partial class DetailsWindow : Window
         Title   = title;
         Details = details;
         DataContext = this;
+        Viewer.Document = Converters.MetadataFormat.ToDocument(details);
     }
 
     private void Close_Click(object sender, RoutedEventArgs e) => Close();

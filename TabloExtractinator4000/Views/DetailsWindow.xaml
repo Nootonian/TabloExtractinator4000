@@ -74,14 +74,8 @@
         <Button DockPanel.Dock="Bottom" Content="Close" HorizontalAlignment="Right"
                 Padding="20,6" Margin="0,8,0,0" IsCancel="True" Click="Close_Click"
                 Background="#3C3C3C" Foreground="#D4D4D4" BorderBrush="#5A5A5A"/>
-        <TextBox Text="{Binding Details, Mode=OneWay}"
-                 IsReadOnly="True" TextWrapping="Wrap"
-                 VerticalScrollBarVisibility="Auto"
-                 FontFamily="Consolas" FontSize="12"
-                 BorderThickness="1" BorderBrush="#3F3F46"
-                 Background="#252526" Foreground="#D4D4D4"
-                 CaretBrush="#D4D4D4"
-                 Padding="8"
-                 AcceptsReturn="True"/>
+        <Border BorderThickness="1" BorderBrush="#3F3F46" Background="#252526">
+            <FlowDocumentScrollViewer x:Name="Viewer" VerticalScrollBarVisibility="Auto"/>
+        </Border>
     </DockPanel>
 </Window>

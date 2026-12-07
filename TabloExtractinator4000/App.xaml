@@ -1,7 +1,10 @@
 <Application x:Class="TabloExtractinator4000.App"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             xmlns:local="clr-namespace:TabloExtractinator4000">
+             xmlns:local="clr-namespace:TabloExtractinator4000"
+             xmlns:conv="clr-namespace:TabloExtractinator4000.Converters">
     <!-- StartupUri removed — we control window creation in App.xaml.cs -->
-    <Application.Resources/>
+    <Application.Resources>
+        <conv:MetadataFormat x:Key="Metadata"/>
+    </Application.Resources>
 </Application>

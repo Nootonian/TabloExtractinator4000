@@ -41,6 +41,12 @@ public partial class RecordingRowViewModel : ObservableObject
 
     public string RecordingType  => Recording.RecordingType;
     public string AiredAt        => Recording.AiredAt.LocalDateTime.ToString("yyyy-MM-dd");
+    public string FirstAired => Recording switch
+    {
+        EpisodeRecording ep when ep.OriginalAirDate != DateTimeOffset.MinValue => ep.OriginalAirDate.ToString("yyyy-MM-dd"),
+        MovieRecording { ReleaseYear: { } year } => year.ToString(),
+        _ => ""
+    };
     public string Duration       => FormatDuration(Recording.DurationSeconds);
     public string SizeMb         => $"{Recording.SizeBytes / 1_048_576.0:F0} MB";
     public string NetworkName    => Recording.NetworkName;
@@ -55,6 +61,7 @@ public partial class RecordingRowViewModel : ObservableObject
             if (EpisodeTitle.Length > 0) parts.Add(EpisodeTitle);
             if (SeasonEpisode.Length > 0) parts.Add(SeasonEpisode);
             parts.Add($"{Recording.AiredAt.LocalDateTime:ddd MMM d yyyy  h:mm tt}  ·  {Duration}  ·  {SizeMb}");
+            if (FirstAired.Length > 0) parts.Add($"First aired: {FirstAired}");
             parts.Add($"Ch {Channel}  {NetworkName}  ·  {State}");
             if (Recording is EpisodeRecording ep2 && !string.IsNullOrEmpty(ep2.Description))
                 parts.Add(ep2.Description);

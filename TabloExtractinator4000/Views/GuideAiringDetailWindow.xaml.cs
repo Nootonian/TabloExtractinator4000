@@ -36,6 +36,7 @@ public partial class GuideAiringDetailWindow : Window
         var end   = airing.EndsAt.LocalDateTime;
         var dur   = TimeSpan.FromSeconds(airing.DurationSeconds);
         TimeText.Text = $"{local:dddd, MMMM d  h:mm tt} – {end:h:mm tt}  ({(int)dur.TotalMinutes} min)";
+        if (airing.Aired.Length > 0) TimeText.Text += $"\nFirst aired: {airing.Aired}";
 
         DescriptionText.Text = airing.Description;
         DescriptionText.Visibility = string.IsNullOrEmpty(airing.Description)
